@@ -22,6 +22,9 @@ folder ID, it runs the following transformations:
      unique file_ID and resets its within-phase index after a restart; this
      overwrites `transfer` with the cumulative value while leaving the raw
      per-phase index in `plate_index`.
+  2c. Renumber each series so its transfer numbers start at 1
+     (normalize_transfer_start). Only affects datasets from an experiment
+     restarted mid-run (whose earliest transfer is > 1); a no-op otherwise.
   3. Resolve the plate layout: load and verify the given file
      (load_and_verify_plate_layout), or, when plate_layout is "-", synthesize
      a one-plotting-group-per-well layout from the data itself
@@ -68,6 +71,7 @@ from aisynbiopipeline.workflows.roboticALE import (
     extract_robotic_od_data_to_df,
     exclude_obsolete_data,
     compute_cumulative_transfer,
+    normalize_transfer_start,
     map_plate_layout_to_data,
     compute_background,
     compute_inoculation,
@@ -293,6 +297,12 @@ def main():
     # ------------------------------------------------------------------
     data = compute_cumulative_transfer(data)
     logger.info('Computed cumulative transfer numbers across run phases')
+
+    # ------------------------------------------------------------------
+    # 2c. Renumber each series so its transfer numbers start at 1
+    # ------------------------------------------------------------------
+    data = normalize_transfer_start(data)
+    logger.info('Normalized per-series transfer numbering to start at 1')
 
     # ------------------------------------------------------------------
     # 3. Resolve the plate layout (from file, or synthesized per-well)

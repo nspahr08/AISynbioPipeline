@@ -445,6 +445,29 @@ def compute_cumulative_transfer(df):
     return df
 
 
+def normalize_transfer_start(df):
+    """Shift each series' cumulative transfer numbers so the smallest is 1.
+
+    When an experiment is restarted *in the middle* of a robotic run, its data
+    begins partway through (``plate_index`` > 1), so after
+    ``compute_cumulative_transfer`` the earliest ``transfer`` present for a
+    series is > 1 with no transfer 1..k-1 in the data (there is no "transfer 0").
+    This renumbers **independently per ``(experiment, series)``**: if a series'
+    minimum ``transfer`` is > 1, subtract ``(min - 1)`` from every ``transfer``
+    in that series (min 3 -> 1, 4 -> 2, 5 -> 3, ...). Series whose minimum is
+    already 0 or 1 are left unchanged, so this is a no-op on normal and
+    restart-from-1 datasets. ``plate_index`` and all other columns are untouched.
+    Run after ``compute_cumulative_transfer``.
+    """
+    df = df.copy()
+    transfer = pd.to_numeric(df['transfer'])
+    group_min = transfer.groupby([df['experiment'], df['series']]).transform('min')
+    # Offset only where the series starts beyond transfer 1; else 0 (no-op).
+    offset = (group_min - 1).where(group_min > 1, other=0)
+    df['transfer'] = transfer - offset
+    return df
+
+
 def map_plate_layout_to_data(robotic_od_data_df, verified_plate_layout_df):
     df = robotic_od_data_df.merge(
         verified_plate_layout_df,
