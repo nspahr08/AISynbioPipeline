@@ -40,15 +40,16 @@ GLOBUS_CLIENT_ID="${GLOBUS_CLIENT_ID:-52c5931a-75b5-480c-8c0c-1c28a69817e4}"
 # Robotic OD processing: data_dir plate_layout output_dir gdrive_folder_id
 OD_DATA_DIR="/scratch1/fliu/hub_scratch/synbio/ai_synbio_data/experimental_data/downloads/TFMN6"          # directory with robotic OD .txt files
 # OD_PLATE_LAYOUT="-"
-OD_PLATE_LAYOUT="/scratch1/fliu/hub_scratch/nspahr/tmp/TFMN6-plate-layout_LIMS.csv"      # path to plate_layout.csv
+OD_PLATE_LAYOUT="/scratch1/fliu/hub_scratch/nspahr/tmp/TFMN7-plate-layout_LIMS.csv"      # path to plate_layout.csv
 OD_OUTPUT_DIR="$OD_DATA_DIR/output"        # where processed CSV + plots are written
-OD_GDRIVE_FOLDER_ID="19YG351FWFW7ZxR6t0ng-d-fraU3r2q1l"  # Google Drive folder ID to upload results to
+OD_GDRIVE_FOLDER_ID="1v__u3t8ga1N0fvxfaPbji_z3PAcH98E5"  # Google Drive folder ID to upload results to
 OD_EXTRA_FLAGS=""                # e.g. --first-reading-is-blank, --skip-inoculation
 # Optional: CSV of obsolete readings to drop from runs the robot restarted from
-# an earlier plate (columns: series, file_ID, plate_index; blank plate_index
-# drops the whole run phase). Leave empty to process everything.
-OD_EXCLUSIONS=""
-# OD_EXCLUSIONS="/scratch1/fliu/hub_scratch/nspahr/tmp/TFMN5_transfers_to_exclude.csv"
+# an earlier plate (columns: series, file_ID, plate_index, reading; blank
+# plate_index and/or reading act as a wildcard, e.g. both blank drops the whole
+# run phase). Leave empty to process everything.
+# OD_EXCLUSIONS=""
+OD_EXCLUSIONS="/scratch1/fliu/hub_scratch/nspahr/tmp/TFMN7_readings_to_exclude.csv"
 # =============================================================================
 
 # Assemble the optional --exclusions flag only when a path is configured, so the
@@ -155,7 +156,7 @@ case "${1:-install}" in
         fi
         if [[ -n "$OD_EXCLUSIONS" && ! -f "$OD_EXCLUSIONS" ]]; then
             echo "Warning: OD_EXCLUSIONS is set but the file does not exist: $OD_EXCLUSIONS" >&2
-            echo "The processing job will fail until this CSV exists (columns: series, file_ID, plate_index)." >&2
+            echo "The processing job will fail until this CSV exists (columns: series, file_ID, plate_index, reading)." >&2
         fi
         echo "Using interpreter: $PYTHON_BIN"
         echo "Cron log:          $CRON_LOG"

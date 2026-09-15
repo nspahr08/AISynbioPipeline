@@ -13,8 +13,9 @@ folder ID, it runs the following transformations:
      (extract_robotic_od_data_to_df).
   2a. Optionally drop obsolete/duplicate readings from run phases that the robot
      restarted from an earlier plate (exclude_obsolete_data); enabled with
-     --exclusions <csv> (columns: series, file_ID, plate_index; a blank
-     plate_index drops the whole run phase). Runs before the cumulative
+     --exclusions <csv> (columns: series, file_ID, plate_index, reading; blank
+     plate_index and/or reading act as a wildcard, e.g. a blank plate_index
+     and reading drops the whole run phase). Runs before the cumulative
      transfer numbering so each phase's max plate_index reflects only kept data.
   2b. Compute a cumulative transfer number that is continuous across robot
      run-phase restarts (compute_cumulative_transfer). Each run phase has a
@@ -134,8 +135,9 @@ def parse_args():
         '--exclusions',
         default=None,
         help='Path to a CSV of obsolete readings to drop (columns: series, '
-             'file_ID, plate_index; a blank plate_index drops the whole run '
-             'phase). Applied before cumulative transfer numbering, to remove '
+             'file_ID, plate_index, reading; blank plate_index and/or reading '
+             'act as a wildcard, e.g. both blank drops the whole run phase). '
+             'Applied before cumulative transfer numbering, to remove '
              'duplicate data from run phases the robot restarted from an '
              'earlier plate',
     )

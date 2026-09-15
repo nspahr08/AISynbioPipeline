@@ -280,7 +280,9 @@ def extract_robotic_od_data_to_df(
     return data
 
 
-EXCLUSION_COLUMNS = ['series', 'file_ID', 'plate_index']
+EXCLUSION_COLUMNS = ['series', 'file_ID', 'plate_index', 'reading']
+# plate_index and reading may be left blank in an exclusion row to mean "any".
+EXCLUSION_WILDCARD_COLUMNS = ['plate_index', 'reading']
 
 
 def exclude_obsolete_data(df, exclusions):
@@ -299,14 +301,22 @@ def exclude_obsolete_data(df, exclusions):
 
     Args:
         df: Extracted robotic OD dataframe (output of
-            ``extract_robotic_od_data_to_df``), with ``series``, ``file_ID`` and
-            ``plate_index`` columns.
+            ``extract_robotic_od_data_to_df``), with ``series``, ``file_ID``,
+            ``plate_index`` and ``reading`` columns.
         exclusions: Rows to drop, as a pandas.DataFrame, a path to a CSV
-            (str/Path), or None. Must have columns ``series``, ``file_ID`` and
-            ``plate_index``. Each row drops all readings matching
-            ``(series, file_ID, plate_index)``; a blank/NA ``plate_index`` drops
-            every reading of that ``(series, file_ID)`` run phase. None or an
-            empty table is a no-op.
+            (str/Path), or None. Must have columns ``series``, ``file_ID``,
+            ``plate_index`` and ``reading``. ``series``/``file_ID`` are always
+            required; ``plate_index`` and ``reading`` may each be left blank/NA
+            to mean "any", e.g.:
+              - both blank: drops every reading of that ``(series, file_ID)``
+                run phase;
+              - ``plate_index`` blank, ``reading`` given: drops that reading
+                type across every plate of the phase;
+              - ``reading`` blank, ``plate_index`` given: drops that plate
+                across every reading type;
+              - both given: drops the exact
+                ``(series, file_ID, plate_index, reading)`` match.
+            None or an empty table is a no-op.
 
     Returns:
         pandas.DataFrame: ``df`` with the matching rows removed (index reset).
@@ -334,41 +344,63 @@ def exclude_obsolete_data(df, exclusions):
         # Extracted columns can be object dtype; compare as stripped strings.
         return s.astype(str).str.strip()
 
-    # Keys over the data: a whole-phase key (series, file_ID) and a per-plate
-    # triple key (series, file_ID, plate_index).
-    df_phase = as_key(df['series']) + SEP + as_key(df['file_ID'])
-    df_triple = (
-        df_phase + SEP
-        + pd.to_numeric(df['plate_index'], errors='coerce').astype('Int64').astype(str)
-    )
+    def plate_key(s):
+        return pd.to_numeric(s, errors='coerce').astype('Int64').astype(str)
 
-    # Split the exclusions: blank plate_index -> whole-phase drop; otherwise a
-    # specific (series, file_ID, plate_index) triple.
-    ex_s = as_key(exclusions['series'])
-    ex_f = as_key(exclusions['file_ID'])
-    ex_p = pd.to_numeric(exclusions['plate_index'], errors='coerce')
-    drop_phase_keys = set(ex_s[ex_p.isna()] + SEP + ex_f[ex_p.isna()])
-    drop_triple_keys = set(
-        ex_s[ex_p.notna()] + SEP + ex_f[ex_p.notna()] + SEP
-        + ex_p[ex_p.notna()].astype(int).astype(str)
+    # Data-side keys, one per combination of which fields are pinned.
+    df_s, df_f = as_key(df['series']), as_key(df['file_ID'])
+    df_p, df_r = plate_key(df['plate_index']), as_key(df['reading'])
+    df_phase = df_s + SEP + df_f
+    df_by_reading = df_phase + SEP + df_r
+    df_by_plate = df_phase + SEP + df_p
+    df_full = df_by_plate + SEP + df_r
+
+    # Exclusion-side keys, split by which of plate_index/reading are blank.
+    ex_s, ex_f = as_key(exclusions['series']), as_key(exclusions['file_ID'])
+    ex_p_num = pd.to_numeric(exclusions['plate_index'], errors='coerce')
+    ex_r = as_key(exclusions['reading'])
+    no_plate = ex_p_num.isna()
+    no_reading = exclusions['reading'].isna() | (ex_r == '') | (ex_r.str.lower() == 'nan')
+
+    ex_p = ex_p_num.astype('Int64').astype(str)
+    both_blank = no_plate & no_reading
+    only_reading = no_plate & ~no_reading
+    only_plate = ~no_plate & no_reading
+    neither_blank = ~no_plate & ~no_reading
+
+    drop_phase_keys = set(ex_s[both_blank] + SEP + ex_f[both_blank])
+    drop_reading_keys = set(
+        ex_s[only_reading] + SEP + ex_f[only_reading] + SEP + ex_r[only_reading]
+    )
+    drop_plate_keys = set(
+        ex_s[only_plate] + SEP + ex_f[only_plate] + SEP + ex_p[only_plate]
+    )
+    drop_full_keys = set(
+        ex_s[neither_blank] + SEP + ex_f[neither_blank] + SEP
+        + ex_p[neither_blank] + SEP + ex_r[neither_blank]
     )
 
     # Warn on exclusion rows that match nothing (likely a mistyped
-    # file_ID / plate_index), so silent no-ops don't hide user error.
-    phase_set = set(df_phase)
-    triple_set = set(df_triple)
+    # file_ID / plate_index / reading), so silent no-ops don't hide user error.
     unmatched = (
-        [k for k in drop_phase_keys if k not in phase_set]
-        + [k for k in drop_triple_keys if k not in triple_set]
+        [k for k in drop_phase_keys if k not in set(df_phase)]
+        + [k for k in drop_reading_keys if k not in set(df_by_reading)]
+        + [k for k in drop_plate_keys if k not in set(df_by_plate)]
+        + [k for k in drop_full_keys if k not in set(df_full)]
     )
     if unmatched:
         warnings.warn(
             "exclude_obsolete_data: %d exclusion(s) matched no readings "
-            "(check series/file_ID/plate_index): %s"
+            "(check series/file_ID/plate_index/reading): %s"
             % (len(unmatched), sorted(k.replace(SEP, '|') for k in unmatched))
         )
 
-    drop = df_phase.isin(drop_phase_keys) | df_triple.isin(drop_triple_keys)
+    drop = (
+        df_phase.isin(drop_phase_keys)
+        | df_by_reading.isin(drop_reading_keys)
+        | df_by_plate.isin(drop_plate_keys)
+        | df_full.isin(drop_full_keys)
+    )
     return df.loc[~drop].reset_index(drop=True)
 
 
