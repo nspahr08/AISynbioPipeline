@@ -384,7 +384,12 @@ def run_transfer(args, logger):
 
     tc = build_transfer_client(client_id, token_file=args.token_file, logger=logger)
 
-    label = args.label or f'aisynbio {Path(args.source_path).name}'
+    # Build a default label. Path('/').name is '' (and a trailing "/" also
+    # yields ''), which would produce "aisynbio " — Globus rejects labels with
+    # leading/trailing whitespace. Prefer the run name, fall back to the source
+    # dir's basename, then a constant; strip to be safe with a custom --label too.
+    default_desc = args.run or Path(args.source_path.rstrip('/')).name or 'transfer'
+    label = (args.label or f'aisynbio {default_desc}').strip()
     transfer_data = globus_sdk.TransferData(
         source_endpoint=src,
         destination_endpoint=dst,
