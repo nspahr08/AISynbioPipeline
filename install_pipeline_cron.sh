@@ -19,19 +19,24 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WRAPPER="$SCRIPT_DIR/pipeline_cron.sh"
 
 # --- Schedule (standard cron: minute hour day-of-month month day-of-week) ----
-# CRON_GLOBUS="0,10,20,30,40,50 * * * *"       # Globus transfer at 0,10,20,30,40,50 min of every hour (for testing)
-# CRON_PROCESS_OD="5,15,25,35,45,55 * * * *"  # robotic OD processing at 5,15,25,35,45,55 min of every hour (for testing)
-CRON_GLOBUS="0 */2 * * *"       # Globus transfer at :00 of every even hour
-CRON_PROCESS_OD="30 */2 * * *"  # robotic OD processing at :30 of every even hour
+CRON_GLOBUS="0,10,20,30,40,50 * * * *"       # Globus transfer at 0,10,20,30,40,50 min of every hour (for testing)
+CRON_PROCESS_OD="5,15,25,35,45,55 * * * *"  # robotic OD processing at 5,15,25,35,45,55 min of every hour (for testing)
+# CRON_GLOBUS="0 */2 * * *"       # Globus transfer at :00 of every even hour
+# CRON_PROCESS_OD="30 */2 * * *"  # robotic OD processing at :30 of every even hour
 # -----------------------------------------------------------------------------
 
 # === JOB ARGUMENTS (EDIT THESE) ==============================================
 # Globus transfer: source_endpoint dest_endpoint source_path dest_path
-GLOBUS_SOURCE_ENDPOINT="391a895a-05b8-4e6a-a48a-fde1aa727769"  # source collection UUID
+GLOBUS_SOURCE_ENDPOINT="eb4f2a1e-b136-11f1-a32a-0ee7ef9370d9"  # source collection UUID
 GLOBUS_DEST_ENDPOINT="local"                                    # 'local' = this host's GCP endpoint
-GLOBUS_SOURCE_PATH="/REAL_RUNS/LiveExperimentDataOutput/"                                  # e.g. /path/on/source/
+GLOBUS_SOURCE_PATH="/"                                  # e.g. /path/on/source/
 GLOBUS_DEST_PATH="/scratch1/fliu/hub_scratch/synbio/ai_synbio_data/experimental_data/downloads/TFMN6"                                    # under /scratch1/fliu/hub_scratch/synbio/
 GLOBUS_EXTRA_FLAGS="--poll-interval 300"                        # e.g. --poll-interval 300, --no-wait
+# Optional: transfer only the robotic OD files for one run (the leading
+# "experiment" field of the filename). The source is listed client-side and each
+# matching file is sent individually; files for other runs / other filename
+# patterns are skipped. Leave empty to transfer the whole source directory.
+GLOBUS_RUN="TFMN6"
 
 # Globus Native App Client ID (needed by globus_transfer.py). Captured from the
 # environment at install time; export it before running this script.
@@ -57,6 +62,13 @@ OD_EXCLUSIONS="/scratch1/fliu/hub_scratch/nspahr/tmp/TFMN7_readings_to_exclude.c
 OD_EXCLUSIONS_FLAG=""
 if [[ -n "$OD_EXCLUSIONS" ]]; then
     OD_EXCLUSIONS_FLAG="--exclusions $OD_EXCLUSIONS"
+fi
+
+# Assemble the optional --run flag only when a run name is configured, so the
+# globus command line is unchanged (whole-directory transfer) when it is empty.
+GLOBUS_RUN_FLAG=""
+if [[ -n "$GLOBUS_RUN" ]]; then
+    GLOBUS_RUN_FLAG="--run $GLOBUS_RUN"
 fi
 
 # Log for cron stdout/stderr (each script also writes aisynbiopipeline/pipeline/pipeline.log).
@@ -92,7 +104,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 MAILTO=""
 AISYNBIO_PYTHON=$PYTHON_BIN
 GLOBUS_CLIENT_ID=$GLOBUS_CLIENT_ID
-$CRON_GLOBUS $WRAPPER globus $GLOBUS_SOURCE_ENDPOINT $GLOBUS_DEST_ENDPOINT $GLOBUS_SOURCE_PATH $GLOBUS_DEST_PATH $GLOBUS_EXTRA_FLAGS >> $CRON_LOG 2>&1
+$CRON_GLOBUS $WRAPPER globus $GLOBUS_SOURCE_ENDPOINT $GLOBUS_DEST_ENDPOINT $GLOBUS_SOURCE_PATH $GLOBUS_DEST_PATH $GLOBUS_RUN_FLAG $GLOBUS_EXTRA_FLAGS >> $CRON_LOG 2>&1
 $CRON_PROCESS_OD $WRAPPER process-od $OD_DATA_DIR $OD_PLATE_LAYOUT $OD_OUTPUT_DIR $OD_GDRIVE_FOLDER_ID $OD_EXCLUSIONS_FLAG $OD_EXTRA_FLAGS >> $CRON_LOG 2>&1
 $END_MARKER
 EOF

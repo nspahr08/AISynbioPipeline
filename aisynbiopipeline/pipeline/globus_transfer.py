@@ -20,6 +20,9 @@ Two subcommands:
             into a destination directory (Globus does the recursion
             server-side) and, by default, wait for it to finish, logging
             progress. Use --no-recursive to transfer a single file instead.
+            Use --run <RUN_NAME> to transfer only the robotic OD files
+            belonging to one run (the source is listed client-side and each
+            matching file is sent individually; other files are skipped).
 
 Setup (one time):
   1. Register a Native App at https://app.globus.org/settings/developers
@@ -38,6 +41,8 @@ import argparse
 import json
 import logging
 import os
+import posixpath
+import re
 import sys
 from pathlib import Path
 
@@ -50,6 +55,17 @@ TRANSFER_RS = "transfer.api.globus.org"
 
 # Destination paths must live under this prefix unless --allow-any-dest is set.
 ALLOWED_DEST_PREFIX = "/scratch1/fliu/hub_scratch/synbio"
+
+# Robotic OD filename pattern, used to select files for one robotic run when
+# --run is given. The leading `experiment` field is the robotic run name.
+# This mirrors DEFAULT_FNAME_PATTERN in
+# aisynbiopipeline/pipeline/process_robotic_od.py; it is restated here as a
+# local copy so this transfer utility stays independent of the OD-processing
+# stack (pandas/matplotlib). Keep the two in sync if the naming scheme changes.
+ROBOTIC_FNAME_PATTERN = (
+    r'(?P<experiment>\w+)_(?P<timestamp>\d+)_(?P<uniqueID>\w+)_'
+    r'(?P<series>\w+)_(?P<transfer>\d+)_(?P<timepoint>\w+)\.txt'
+)
 
 # Local Globus Connect Personal config (its client-id.txt holds this host's
 # collection/endpoint UUID).
@@ -118,6 +134,15 @@ def parse_args():
         'dest_path',
         help=f'Destination directory the contents are placed into (must be under '
              f'{ALLOWED_DEST_PREFIX} unless --allow-any-dest is given)',
+    )
+    p_tx.add_argument(
+        '--run', default=None, metavar='RUN_NAME',
+        help='Only transfer robotic OD files belonging to this run (the leading '
+             '"experiment" field of the robotic filename). The source directory '
+             'is listed client-side and each matching file is transferred '
+             'individually; files whose names do not match the robotic OD '
+             'pattern for this run are skipped. Omit to transfer the whole '
+             'source directory (the default).',
     )
     p_tx.add_argument('--label', default=None, help='Human-readable label for the transfer task')
     p_tx.add_argument(
@@ -277,6 +302,68 @@ def monitor_task(tc, task_id, poll_interval, logger):
     return False
 
 
+def list_source_files(tc, endpoint, path, logger):
+    """Recursively list files under `path` on `endpoint`.
+
+    operation_ls is not recursive, so walk the directory tree ourselves. Returns
+    a list of POSIX paths relative to `path` (so subdirectory structure can be
+    mirrored at the destination). Used only for --run client-side filtering.
+    """
+    rel_files = []
+    stack = ['']  # relative subdirectories still to visit; '' == path itself
+    while stack:
+        rel = stack.pop()
+        abs_dir = posixpath.join(path, rel) if rel else path
+        try:
+            listing = tc.operation_ls(endpoint, path=abs_dir)
+        except globus_sdk.TransferAPIError as err:
+            logger.error('Could not list source directory %s: %s', abs_dir, err)
+            raise
+        for item in listing:
+            item_rel = posixpath.join(rel, item['name']) if rel else item['name']
+            if item['type'] == 'dir':
+                stack.append(item_rel)
+            elif item['type'] == 'file':
+                rel_files.append(item_rel)
+    return rel_files
+
+
+def add_run_items(tc, transfer_data, src, source_path, dest_path, run, logger):
+    """Add one transfer item per source file belonging to `run`.
+
+    Lists the source directory client-side, matches each filename against the
+    robotic OD pattern, and adds files whose `experiment` field equals `run`
+    (mirroring source subdirectory structure under dest_path). Files that do not
+    match the pattern, or belong to another run, are skipped. Raises SystemExit
+    if nothing matches.
+    """
+    pattern = re.compile(ROBOTIC_FNAME_PATTERN)
+    logger.info('Listing source directory to select files for run %r ...', run)
+    rel_files = list_source_files(tc, src, source_path, logger)
+
+    matched = 0
+    for rel in rel_files:
+        m = pattern.fullmatch(posixpath.basename(rel))
+        if m and m.group('experiment') == run:
+            transfer_data.add_item(
+                posixpath.join(source_path, rel),
+                posixpath.join(dest_path, rel),
+                recursive=False,
+            )
+            matched += 1
+
+    logger.info(
+        'Run filter %r: %d of %d listed file(s) matched; %d skipped',
+        run, matched, len(rel_files), len(rel_files) - matched,
+    )
+    if matched == 0:
+        logger.error(
+            'No files under %s match robotic run %r; nothing to transfer.',
+            source_path, run,
+        )
+        raise SystemExit(1)
+
+
 def run_transfer(args, logger):
     """Build, submit, and (optionally) monitor a transfer task."""
     client_id = resolve_client_id(args, logger)
@@ -311,14 +398,24 @@ def run_transfer(args, logger):
         notify_on_inactive=True,
     )
 
-    # Recursive by default: Globus copies the entire contents of the source
-    # directory into the destination directory (server-side recursion).
-    transfer_data.add_item(args.source_path, dest_path, recursive=args.recursive)
-
-    logger.info(
-        'Submitting transfer: %s:%s -> %s:%s (recursive=%s, sync=%s)',
-        src, args.source_path, dst, dest_path, args.recursive, args.sync_level,
-    )
+    if args.run:
+        # Client-side run filter: list the source, add only the files whose
+        # names match the robotic OD pattern for this run (one item each).
+        add_run_items(tc, transfer_data, src, args.source_path, dest_path,
+                      args.run, logger)
+        logger.info(
+            'Submitting transfer: %s:%s -> %s:%s (run=%s, %d file item(s), sync=%s)',
+            src, args.source_path, dst, dest_path, args.run,
+            len(transfer_data['DATA']), args.sync_level,
+        )
+    else:
+        # Recursive by default: Globus copies the entire contents of the source
+        # directory into the destination directory (server-side recursion).
+        transfer_data.add_item(args.source_path, dest_path, recursive=args.recursive)
+        logger.info(
+            'Submitting transfer: %s:%s -> %s:%s (recursive=%s, sync=%s)',
+            src, args.source_path, dst, dest_path, args.recursive, args.sync_level,
+        )
 
     try:
         task = tc.submit_transfer(transfer_data)
