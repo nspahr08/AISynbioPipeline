@@ -250,11 +250,17 @@ def create_copy_number_csv(
     and each region, the region's average coverage is compared to the run's
     genome-wide average coverage to give a copy-number estimate.
 
+    Regions are given as feature pairs rather than fixed region strings because
+    each breseq run may be against a different reference genome (and therefore
+    have different genomic coordinates for the same features). The region
+    string for a given run is resolved via :func:`get_region_parameter` using
+    that run's own ``reference`` attribute.
+
     Args:
         breseq_batch: Iterable of :class:`~aisynbiopipeline.workflows.breseq.Breseq`
             objects (loaded via ``Breseq.from_existing``).
-        regions: Mapping of region name -> region string ``"genome:start-stop"``,
-            exactly like the ``regions`` argument of :func:`create_breseq_summary`.
+        regions: Mapping of region name -> ``(feature_first, feature_last)``,
+            the feature identifiers passed to :func:`get_region_parameter`.
         output_path: If set, write the table to this CSV path.
         gdrive_folder_id: If set (with ``output_path``), upload the CSV to Drive.
 
@@ -263,6 +269,11 @@ def create_copy_number_csv(
         expected by the Copy_numbers DB update script.
     """
     rows = []
+
+    # Cache resolved region strings by (reference, feature_first, feature_last)
+    # so repeated GenBank parsing is avoided when multiple runs in the batch
+    # share the same reference genome.
+    region_cache = {}
 
     for b in breseq_batch:
         seqsample = getattr(b, 'title', None)
@@ -286,11 +297,20 @@ def create_copy_number_csv(
 
         refgenome_avg_cov = getattr(b, 'avg_coverage', None)
 
-        for region_name, region in regions.items():
+        for region_name, (feature_first, feature_last) in regions.items():
+            cache_key = (b.reference, feature_first, feature_last)
+            if cache_key not in region_cache:
+                try:
+                    region_cache[cache_key] = get_region_parameter(b.reference, feature_first, feature_last)
+                except Exception as e:
+                    print(f"Failed to resolve region {region_name} for reference {b.reference}: {e}")
+                    region_cache[cache_key] = None
+            region = region_cache[cache_key]
+
             genome, start, stop = _parse_region(region)
 
             try:
-                region_avg_cov = b.get_region_average_coverage(region)
+                region_avg_cov = b.get_region_average_coverage(region) if region else None
             except Exception as e:
                 print(f"Failed to get coverage for {seqsample} region {region_name}: {e}")
                 region_avg_cov = None

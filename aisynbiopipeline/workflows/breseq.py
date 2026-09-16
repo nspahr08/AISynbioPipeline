@@ -2198,6 +2198,49 @@ class Breseq:
         finally:
             db_manager.disconnect()
 
+    @classmethod
+    def delete_mutations_batch(cls, breseq_objects: List['Breseq'], soft: bool = True) -> int:
+        """Delete mutations for many Breseq runs in a single DB connection/query.
+
+        Equivalent to calling delete_mutations() on each object in
+        breseq_objects, but opens one DatabaseManager connection and issues
+        one UPDATE/DELETE statement (one commit) instead of one
+        connection+commit per object - much faster for large batches, since
+        delete_mutations() opens a fresh connection and does a
+        full-table-scan delete for every single call.
+
+        Args:
+            breseq_objects: Breseq instances whose mutations should be deleted.
+            soft: If True (default), soft-delete; if False, permanently
+                remove. See DatabaseManager.delete_rows_where_any.
+
+        Returns:
+            Total number of rows affected across all objects. 0 if
+            breseq_objects is empty.
+        """
+        from aisynbiopipeline.limsapi.config import load_config
+        from aisynbiopipeline.limsapi.database import DatabaseManager
+
+        if not breseq_objects:
+            return 0
+
+        conditions_list = [
+            {
+                'Seq_sample': b.seqsample.sample_name,
+                'Seqorder': b.seqsample.library.seqorder.name,
+                'Breseq_registry_ID': os.path.basename(str(b.output_folder)),
+            }
+            for b in breseq_objects
+        ]
+
+        config = load_config()
+        db_manager = DatabaseManager(config)
+        db_manager.connect()
+        try:
+            return db_manager.delete_rows_where_any('Mutations', conditions_list, soft=soft)
+        finally:
+            db_manager.disconnect()
+
     def format_copy_numbers(self, region_names: Dict[str, str]):
         """Build a Copy_numbers-table-ready DataFrame from this run's region coverage.
 
@@ -2318,6 +2361,47 @@ class Breseq:
         db_manager.connect()
         try:
             return db_manager.delete_rows_where('Copy_numbers', conditions, soft=soft)
+        finally:
+            db_manager.disconnect()
+
+    @classmethod
+    def delete_copy_numbers_batch(cls, breseq_objects: List['Breseq'], soft: bool = True) -> int:
+        """Delete copy numbers for many Breseq runs in a single DB connection/query.
+
+        Equivalent to calling delete_copy_numbers() on each object in
+        breseq_objects, but opens one DatabaseManager connection and issues
+        one UPDATE/DELETE statement (one commit) instead of one
+        connection+commit per object.
+
+        Args:
+            breseq_objects: Breseq instances whose copy numbers should be deleted.
+            soft: If True (default), soft-delete; if False, permanently
+                remove. See DatabaseManager.delete_rows_where_any.
+
+        Returns:
+            Total number of rows affected across all objects. 0 if
+            breseq_objects is empty.
+        """
+        from aisynbiopipeline.limsapi.config import load_config
+        from aisynbiopipeline.limsapi.database import DatabaseManager
+
+        if not breseq_objects:
+            return 0
+
+        conditions_list = [
+            {
+                'Seqsample': b.seqsample.sample_name,
+                'Seqorder': b.seqsample.library.seqorder.name,
+                'Breseq_registry_ID': os.path.basename(str(b.output_folder)),
+            }
+            for b in breseq_objects
+        ]
+
+        config = load_config()
+        db_manager = DatabaseManager(config)
+        db_manager.connect()
+        try:
+            return db_manager.delete_rows_where_any('Copy_numbers', conditions_list, soft=soft)
         finally:
             db_manager.disconnect()
 
