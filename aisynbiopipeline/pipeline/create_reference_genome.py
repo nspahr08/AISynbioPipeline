@@ -14,9 +14,13 @@ Arguments:
 
 from __future__ import annotations
 
+import sys
 import argparse
 import logging
 from pathlib import Path
+
+# Add workspace root to path so aisynbiopipeline can be imported
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from aisynbiopipeline.workflows.breseq import Breseq
 from aisynbiopipeline.workflows.reference_utils import get_ref_genomes_path
@@ -72,6 +76,7 @@ def main() -> None:
     seqorder_name = args.seqorder
     seqsample_name = args.seqsample
     registry_folder = normalize_registry_folder(args.breseq_registry_id)
+    ref_basename = args.new_ref_name
     new_ref_name = normalize_reference_name(args.new_ref_name)
 
     ref_genomes_path = Path(get_ref_genomes_path())
@@ -97,7 +102,13 @@ def main() -> None:
         raise FileNotFoundError(f'Old reference GenBank file does not exist: {reference_path}')
 
     new_ref_path.parent.mkdir(parents=True, exist_ok=True)
-    applied_path = breseq_object.apply_mutations(new_ref_path, format='GENBANK')
+    applied_path = breseq_object.apply_mutations(
+        new_ref_path,
+        format='GENBANK',
+        locus=ref_basename,
+        accession=ref_basename,
+        version=ref_basename
+    )
 
     drive_folder_id = '191faLQEDTSDjMlZm80h3agsfEcK10sxr'
     try:
