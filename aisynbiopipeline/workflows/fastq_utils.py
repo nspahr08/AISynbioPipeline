@@ -50,43 +50,46 @@ def write_fasta_from_dataframe(
     return output_path
 
 
-def parse_illumina_fastq_filename(filepath: str) -> tuple[str, str]:
+def parse_illumina_fastq_filename(filepath: str) -> tuple[str, int, int | None, str]:
     """
     Parse an Illumina fastq filename to extract sample number, lane number, and read direction.
-    Handles both gzipped (.fastq.gz) and non-gzipped (.fastq) files.
-    
+    Handles both gzipped (.fastq.gz) and non-gzipped (.fastq) files. The lane number is
+    optional to also support SeqCenter's Illumina filenames, which omit it.
+
     Args:
         filepath (str): Path to the fastq file
-            Examples: 
+            Examples:
             - 'Data/Intensities/BaseCalls/SampleName_SampleNameContinued_S1_L001_R1_001.fastq.gz'
             - 'Data/Intensities/BaseCalls/SampleName_SampleNameContinued_S1_L001_R1_001.fastq'
-    
+            - '3749C_1_S4_R1_001.fastq.gz' (SeqCenter format, no lane)
+
     Returns:
-        tuple[str, str]: (sample_name, lane, read)
-            Example: ('SampleName_SampleNameContinued', '001', 'R1')
-            
+        tuple[str, int, int | None, str]: (sample_name, sample_number, lane, read)
+            Example: ('SampleName_SampleNameContinued', 1, 1, 'R1')
+            Example (no lane): ('3749C_1', 4, None, 'R1')
+
     Raises:
         ValueError: If the filename doesn't match expected Illumina format
     """
-    
+
     # Get just the filename from the path
     filename = os.path.basename(filepath)
-    
+
     # Pattern matches:
     # - Any characters up to _S\d+ (sample name)
     # - _S\d+ (sample number)
-    # - _L\d{3} (lane number)
+    # - optionally _L\d{3} (lane number; absent in SeqCenter filenames)
     # - _(R[12]) (read direction)
     # - _\d{3} (always 001)
     # - \.fastq(\.gz)? (file extension, optional gz)
-    pattern = r'(.+)_S(\d+)_L(\d{3})_(R[12])_\d{3}\w*.fastq(?:\.gz)?'
-    
+    pattern = r'(.+)_S(\d+)(?:_L(\d{3}))?_(R[12])_\d{3}\w*\.fastq(?:\.gz)?'
+
     match = re.match(pattern, filename)
     if not match:
         raise ValueError(f"Filename {filename} doesn't match expected Illumina format")
-    
+
     sample_name, sample_number, lane, read = match.groups()
-    return sample_name, int(sample_number), int(lane), read
+    return sample_name, int(sample_number), int(lane) if lane is not None else None, read
 
 
 def create_manifest(folder: str, platform: str = 'illumina') -> pd.DataFrame:
