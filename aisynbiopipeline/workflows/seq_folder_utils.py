@@ -537,7 +537,7 @@ class SeqSample:
             return
         
         # Find all fastq files with the old sample name
-        pattern = f"{old_name}.fastq*"
+        pattern = f"{old_name}*.fastq*"
         fastq_files = folder_path.glob(pattern)
         
         for fastq_file in fastq_files:
