@@ -65,7 +65,12 @@ def run_filtlong(input_fastq, output_dir, min_length=1000, keep_percent=90):
         gzip_proc = subprocess.Popen(['gzip'], stdin=filtlong_proc.stdout, stdout=out_f)
         filtlong_proc.stdout.close()  # Allow filtlong_proc to receive a SIGPIPE if gzip_proc exits.
         gzip_proc.communicate()
-        
+        filtlong_proc.wait()
+        if filtlong_proc.returncode != 0:
+            raise subprocess.CalledProcessError(filtlong_proc.returncode, filtlong_cmd)
+        if gzip_proc.returncode != 0:
+            raise subprocess.CalledProcessError(gzip_proc.returncode, ['gzip'])
+
 
     return outfile_path
 
