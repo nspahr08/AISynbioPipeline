@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Organize downloaded fastq files for a Plasmidsaurus item.
+"""Organize downloaded fastq files for a Plasmidsaurus or SeqCenter item.
 
-This script expects download_seqdata.py to have already downloaded and
-unzipped the raw read bundle for the given item_code into the hardcoded
-reception folder. It copies Illumina and Nanopore fastq files into the
-standard library folder structure with renamed filenames.
+This script expects the raw read bundle for the given item_code to already be
+in place: for Plasmidsaurus, downloaded and unzipped by download_seqdata.py
+into the hardcoded reception folder; for SeqCenter, delivered under
+DOWNLOAD_ROOT/<item_code>/Illumina DNA Reads/. It copies Illumina and Nanopore
+fastq files into the standard library folder structure with renamed
+filenames.
 
-The only required argument is item_code. The expected fastq type is
-controlled by the optional --platform argument.
+The only required argument is item_code. The sequencing service is controlled
+by --seqservice (default Plasmidsaurus). The expected fastq type is
+controlled by the optional --platform argument; SeqCenter orders are
+Illumina-only.
 """
 
 from __future__ import annotations
@@ -25,11 +29,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from aisynbiopipeline.workflows.plasmidsaurus import create_seqorder_name
 from aisynbiopipeline.workflows.seq_folder_utils import Library, SeqOrder
+from aisynbiopipeline.workflows.fastq_utils import parse_illumina_fastq_filename
 from aisynbiopipeline.limsapi.query import query_to_dataframe
 
 DOWNLOAD_ROOT = Path('/storage/synbio/ai_synbio_data/experimental_data/downloads')
 LOG_FILE = Path(__file__).resolve().parent / 'pipeline.log'
 PLATFORM_CHOICES = ('illumina', 'nanopore', 'hybrid')
+SEQSERVICE_CHOICES = ('Plasmidsaurus', 'SeqCenter')
 
 
 def configure_logging() -> logging.Logger:
@@ -52,26 +58,49 @@ def configure_logging() -> logging.Logger:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description='Organize downloaded fastq files for a Plasmidsaurus item.'
+        description='Organize downloaded fastq files for a Plasmidsaurus or SeqCenter item.'
     )
-    parser.add_argument('item_code', help='Plasmidsaurus item code to process')
+    parser.add_argument(
+        'item_code',
+        help=(
+            'Item code to process. For Plasmidsaurus, the Plasmidsaurus item code. '
+            'For SeqCenter, the seqorder name itself.'
+        ),
+    )
+    parser.add_argument(
+        '--seqservice',
+        choices=SEQSERVICE_CHOICES,
+        default='Plasmidsaurus',
+        help='Sequencing service that produced this item: Plasmidsaurus or SeqCenter',
+    )
     parser.add_argument(
         '--platform',
         choices=PLATFORM_CHOICES,
-        default='hybrid',
-        help='Expected read type for this item: illumina, nanopore, or hybrid',
+        default=None,
+        help=(
+            'Expected read type for this item: illumina, nanopore, or hybrid. '
+            "Defaults to 'hybrid' for Plasmidsaurus and 'illumina' for SeqCenter "
+            '(SeqCenter orders are Illumina-only).'
+        ),
     )
     parser.add_argument(
         '--rename-to-lims',
         action='store_true',
         help=(
             'After copying, rename files in received/ from their Tube_label '
-            '(the Plasmidsaurus-derived sample name) to the matching '
+            '(the vendor-derived sample name) to the matching '
             'Sequencing_sample name, per the Seq_samples LIMS table for this '
             'Seqorder. R1/R2 indicators are preserved for Illumina reads.'
         ),
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+
+    if args.platform is None:
+        args.platform = 'illumina' if args.seqservice == 'SeqCenter' else 'hybrid'
+    elif args.seqservice == 'SeqCenter' and args.platform != 'illumina':
+        parser.error("--platform must be 'illumina' when --seqservice is SeqCenter")
+
+    return args
 
 
 def rename_plasmidsaurus_read_file(filename: str, logger: logging.Logger) -> str:
@@ -84,12 +113,18 @@ def rename_plasmidsaurus_read_file(filename: str, logger: logging.Logger) -> str
     return newname
 
 
-def copy_reads_to_library(reads_folder: Path, library: Library, pattern: str, logger: logging.Logger) -> int:
+def rename_seqcenter_read_file(filename: str, logger: logging.Logger) -> str:
+    sample_name, _sample_number, _lane, read = parse_illumina_fastq_filename(filename)
+    suffix = '.fastq.gz' if filename.endswith('.gz') else '.fastq'
+    return f'{sample_name}_{read}{suffix}'
+
+
+def copy_reads_to_library(reads_folder: Path, library: Library, pattern: str, rename_fn, logger: logging.Logger) -> int:
     copied = 0
     for source_path in sorted(reads_folder.glob(pattern)):
         if not source_path.is_file():
             continue
-        renamed = rename_plasmidsaurus_read_file(source_path.name, logger)
+        renamed = rename_fn(source_path.name, logger)
         destination = library.path / 'received' / renamed
         logger.info('Copying %s -> %s', source_path, destination)
         shutil.copy2(source_path, destination)
@@ -178,13 +213,20 @@ def main() -> None:
     logger = configure_logging()
     item_code = args.item_code
     platform = args.platform
+    logger.info('Seqservice: %s', args.seqservice)
     logger.info('Platform mode: %s', platform)
 
-    seqorder_name = create_seqorder_name(item_code)
+    if args.seqservice == 'Plasmidsaurus':
+        seqorder_name = create_seqorder_name(item_code)
+        reception_dir = DOWNLOAD_ROOT / seqorder_name
+        reads_folder = reception_dir / f'{item_code}_reads'
+        rename_fn = rename_plasmidsaurus_read_file
+    else:
+        seqorder_name = item_code
+        reads_folder = DOWNLOAD_ROOT / item_code / 'Illumina DNA Reads'
+        rename_fn = rename_seqcenter_read_file
     logger.info('Resolved seqorder name: %s', seqorder_name)
 
-    reception_dir = DOWNLOAD_ROOT / seqorder_name
-    reads_folder = reception_dir / f'{item_code}_reads'
     if not reads_folder.exists():
         logger.error('Expected reads folder not found: %s', reads_folder)
         raise FileNotFoundError(f'Reads folder not found: {reads_folder}. Run download_seqdata.py first.')
@@ -194,14 +236,14 @@ def main() -> None:
     long_library = Library(seqorder, 'Nanopore', create=True) if platform in ('hybrid', 'nanopore') else None
 
     if platform == 'hybrid':
-        illumina_count = copy_reads_to_library(reads_folder, short_library, '*illumina*.fastq*', logger)
-        nanopore_count = copy_reads_to_library(reads_folder, long_library, '*nanopore*.fastq*', logger)
+        illumina_count = copy_reads_to_library(reads_folder, short_library, '*illumina*.fastq*', rename_fn, logger)
+        nanopore_count = copy_reads_to_library(reads_folder, long_library, '*nanopore*.fastq*', rename_fn, logger)
     elif platform == 'illumina':
-        illumina_count = copy_reads_to_library(reads_folder, short_library, '*.fastq*', logger)
+        illumina_count = copy_reads_to_library(reads_folder, short_library, '*.fastq*', rename_fn, logger)
         nanopore_count = 0
     else:
         illumina_count = 0
-        nanopore_count = copy_reads_to_library(reads_folder, long_library, '*.fastq*', logger)
+        nanopore_count = copy_reads_to_library(reads_folder, long_library, '*.fastq*', rename_fn, logger)
 
     if args.rename_to_lims:
         for library in (short_library, long_library):
