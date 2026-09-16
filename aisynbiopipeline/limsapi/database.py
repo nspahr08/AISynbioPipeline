@@ -492,6 +492,174 @@ class DatabaseManager:
                 f"where {safe_conditions}: {e}"
             )
 
+    def delete_rows_where_any(
+        self,
+        table_name: str,
+        conditions_list: List[Dict[str, Any]],
+        soft: bool = True,
+    ) -> int:
+        """
+        Delete rows matching ANY of several AND-condition sets, in one
+        statement/commit - i.e. delete_rows_where for multiple condition
+        sets at once, so a caller doing N delete_rows_where calls in a loop
+        (N connections, N full-table scans, N commits) can instead do one of
+        each. Each dict in conditions_list is ANDed internally exactly like
+        delete_rows_where; the dicts themselves are ORed together.
+
+        Args:
+            table_name: Name of the table to delete from
+            conditions_list: List of {column: value} dicts; a row is deleted
+                if it matches every column in AT LEAST ONE dict. All dicts
+                must have the same set of columns (after sanitization).
+            soft: If True (default), mark rows deleted=1; if False, remove them
+
+        Returns:
+            Number of rows affected
+
+        Raises:
+            ValueError: If conditions_list is empty, or the dicts don't all
+                share the same set of columns
+            Exception: If the table doesn't exist or the delete fails
+
+        Note: each condition set contributes len(columns) bound parameters,
+        so this is bounded by SQLite's default ~999 host-parameter limit
+        (e.g. 3 columns x ~300 condition sets) - not an issue for the batch
+        sizes this is used for today, so no chunking is implemented.
+        """
+        if not conditions_list:
+            raise ValueError("conditions_list must contain at least one conditions dict")
+
+        # Match the column-name sanitization used elsewhere (create_table,
+        # upsert_rows, delete_rows, delete_rows_where).
+        sanitized_list = [
+            {col.replace(' ', '_').replace('-', '_'): value for col, value in conditions.items()}
+            for conditions in conditions_list
+        ]
+
+        columns = set(sanitized_list[0])
+        if any(set(c) != columns for c in sanitized_list):
+            raise ValueError("All conditions dicts must have the same set of columns")
+
+        if not self.table_exists(table_name):
+            raise Exception(f"Table '{table_name}' does not exist")
+
+        ordered_columns = list(sanitized_list[0])
+        clause = ' OR '.join(
+            '(' + ' AND '.join(f'"{col}"=?' for col in ordered_columns) + ')'
+            for _ in sanitized_list
+        )
+        values = [c[col] for c in sanitized_list for col in ordered_columns]
+
+        conn = self.get_connection()
+
+        try:
+            if soft:
+                sql = (
+                    f'UPDATE "{table_name}" SET deleted=1, last_synced=? '
+                    f'WHERE ({clause}) AND deleted=0'
+                )
+                cursor = conn.execute(sql, [datetime.now().isoformat()] + values)
+            else:
+                sql = f'DELETE FROM "{table_name}" WHERE {clause}'
+                cursor = conn.execute(sql, values)
+
+            conn.commit()
+            return cursor.rowcount
+
+        except Exception as e:
+            conn.rollback()
+            raise Exception(
+                f"Failed to batch-delete rows from table '{table_name}': {e}"
+            )
+
+    def update_rows(
+        self,
+        table_name: str,
+        updates: Dict[str, Any],
+        conditions: Dict[str, Any],
+    ) -> int:
+        """
+        Update rows in a table matching ALL of the given column=value
+        conditions (AND), setting each column in ``updates`` to its new
+        value. Only matches non-deleted rows (``deleted=0``), consistent
+        with ``delete_rows``/``delete_rows_where``.
+
+        Recomputes ``row_hash`` for each updated row from its new content
+        (same hashing ``upsert_rows`` uses), so a later upsert of otherwise
+        unchanged data still dedupes against the updated row instead of
+        inserting a duplicate.
+
+        Args:
+            table_name: Name of the table to update
+            updates: Mapping of column name -> new value
+            conditions: Mapping of column name -> value; a row is only
+                updated if it matches every condition
+
+        Returns:
+            Number of rows affected
+
+        Raises:
+            ValueError: If updates or conditions is empty
+            Exception: If the table doesn't exist or the update fails
+        """
+        if not updates:
+            raise ValueError("updates must contain at least one column/value pair")
+        if not conditions:
+            raise ValueError("conditions must contain at least one column/value pair")
+
+        if not self.table_exists(table_name):
+            raise Exception(f"Table '{table_name}' does not exist")
+
+        # Match the column-name sanitization used elsewhere (create_table,
+        # upsert_rows, delete_rows, delete_rows_where).
+        safe_updates = {
+            col.replace(' ', '_').replace('-', '_'): value
+            for col, value in updates.items()
+        }
+        safe_conditions = {
+            col.replace(' ', '_').replace('-', '_'): value
+            for col, value in conditions.items()
+        }
+
+        where_clause = ' AND '.join(f'"{col}"=?' for col in safe_conditions)
+        bookkeeping = {'deleted', 'last_synced', 'row_hash'}
+
+        conn = self.get_connection()
+
+        try:
+            cursor = conn.execute(
+                f'SELECT rowid, * FROM "{table_name}" '
+                f'WHERE {where_clause} AND deleted=0',
+                list(safe_conditions.values()),
+            )
+            matching_rows = [dict(row) for row in cursor.fetchall()]
+
+            now = datetime.now().isoformat()
+            set_columns = list(safe_updates) + ['row_hash', 'last_synced']
+            set_clause = ', '.join(f'"{col}"=?' for col in set_columns)
+
+            for row in matching_rows:
+                rowid = row.pop('rowid')
+                row_data = {k: v for k, v in row.items() if k not in bookkeeping}
+                row_data.update(safe_updates)
+                new_hash = self.calculate_row_hash(row_data)
+
+                set_values = list(safe_updates.values()) + [new_hash, now]
+                conn.execute(
+                    f'UPDATE "{table_name}" SET {set_clause} WHERE rowid=?',
+                    set_values + [rowid],
+                )
+
+            conn.commit()
+            return len(matching_rows)
+
+        except Exception as e:
+            conn.rollback()
+            raise Exception(
+                f"Failed to update rows in table '{table_name}' "
+                f"where {safe_conditions}: {e}"
+            )
+
     def get_all_tables(self) -> List[str]:
         """
         Get list of all tables in the database.
