@@ -471,8 +471,13 @@ def plot_OD_contam(df, subtract_background=False, yscale='log',
     transfer_starts = df.groupby('transfer')['datetime'].agg(
         lambda x: sorted(list(set(x)))[0])
     secax = ax.secondary_xaxis('top')
+    # Label each tick with the transfer number that produced it. Using
+    # groupby's index (the transfers actually present) keeps the label count in
+    # step with the tick count and stays correct when the contam subset is
+    # missing a transfer (not every transfer has a contam reading); np.arange up
+    # to max would over-count and mislabel when transfers aren't contiguous.
     secax.set_xticks(X(transfer_starts),
-                     np.arange(1, df['transfer'].max() + 1, 1))
+                     labels=transfer_starts.index)
     secax.set_xlabel('transfer')
 
     # Indicate robot run-phase time ranges (only drawn when >1 phase present).
