@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import json
 from Bio import SeqIO
+from Bio.Seq import Seq
 
 
 def list_reference_genomes() -> list:
@@ -74,3 +75,71 @@ def get_genome_length(genbank_file):
     record = SeqIO.read(genbank_file, "genbank")
     genome_length = len(record.seq)
     return genome_length
+
+
+def get_sequence_from_region(genbank_file, start, stop):
+    """
+    Given a GenBank file and a start/stop locus, return the sequence
+    spanning that region.
+
+    Parameters
+    ----------
+    genbank_file : str
+        Path to GenBank file.
+    start : int
+        Start locus (1-based, inclusive).
+    stop : int
+        Stop locus (1-based, inclusive).
+
+    Returns
+    -------
+    str
+        Sequence spanning the region [start, stop].
+    """
+
+    record = SeqIO.read(genbank_file, "genbank")
+    return str(record.seq[start - 1:stop])
+
+
+def get_region_from_sequence(genbank_file, sequence):
+    """
+    Given a GenBank file and a sequence, return the start and stop loci
+    of the region matching that sequence.
+
+    Searches both the forward strand and the reverse complement. If the
+    match is on the reverse strand, start/stop are still reported relative
+    to the forward strand (start < stop).
+
+    Parameters
+    ----------
+    genbank_file : str
+        Path to GenBank file.
+    sequence : str
+        Sequence to locate within the genome.
+
+    Returns
+    -------
+    tuple[int, int]
+        (start, stop) genomic coordinates (1-based, inclusive).
+
+    Raises
+    ------
+    ValueError
+        If the sequence is not found in the genome.
+    """
+
+    record = SeqIO.read(genbank_file, "genbank")
+    genome_seq = str(record.seq)
+    sequence = sequence.upper()
+
+    index = genome_seq.upper().find(sequence)
+    if index == -1:
+        rc_sequence = str(Seq(sequence).reverse_complement())
+        index = genome_seq.upper().find(rc_sequence)
+
+    if index == -1:
+        raise ValueError("Sequence not found in GenBank file.")
+
+    start = index + 1  # convert to 1-based
+    stop = index + len(sequence)
+    return start, stop
