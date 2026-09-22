@@ -704,6 +704,94 @@ COPY_NUMBER_SCHEMA: Dict[str, str] = {
 }
 COPY_NUMBER_REQUIRED_COLUMNS = list(COPY_NUMBER_SCHEMA)
 
+# Schema for the LIMS 'Breseq_registry' table. Unlike Mutations/Copy_numbers,
+# this table is keyed purely by parameter set ('ID' = a run's version_name
+# hash) with no Seq_sample/Seqorder columns - multiple samples run with
+# identical Breseq_params share one row. Historically populated by manually
+# pasting a params DataFrame into the LIMS Google Sheet and running
+# sync_all_sheets() (see e.g. ChantyEASy_WGS_Processing.ipynb); no schema was
+# ever defined in code, so this mirrors Breseq_params._set_defaults()'s
+# fields (REQUIRED_PARAMS excluded - it's a class attribute artifact of
+# _get_all_params_dict's dir()-based enumeration, not a real breseq param).
+BRESEQ_REGISTRY_SCHEMA: Dict[str, str] = {
+    'ID': 'TEXT',
+    'reference': 'TEXT',
+    'polymorphism_prediction': 'BOOLEAN',
+    'polymorphism_frequency_cutoff': 'REAL',
+    'limit_fold_coverage': 'REAL',
+    'name': 'TEXT',
+    'num_processors': 'INTEGER',
+    'aligned_sam': 'BOOLEAN',
+    'read_min_length': 'INTEGER',
+    'read_max_same_base_fraction': 'REAL',
+    'read_max_N_fraction': 'REAL',
+    'long_read_trigger_length': 'INTEGER',
+    'long_read_split_length': 'INTEGER',
+    'long_read_distribute_remainder': 'BOOLEAN',
+    'genbank_field_for_seq_id': 'TEXT',
+    'contig_reference': 'TEXT',
+    'junction_only_reference': 'TEXT',
+    'targeted_sequencing': 'BOOLEAN',
+    'user_evidence_gd': 'TEXT',
+    'minimum_mapping_quality': 'INTEGER',
+    'base_quality_cutoff': 'INTEGER',
+    'quality_score_trim': 'BOOLEAN',
+    'require_match_length': 'INTEGER',
+    'require_match_fraction': 'REAL',
+    'maximum_read_mismatches': 'INTEGER',
+    'bowtie2_scoring': 'TEXT',
+    'bowtie2_stage1': 'TEXT',
+    'bowtie2_stage2': 'TEXT',
+    'bowtie2_junction': 'TEXT',
+    'no_junction_prediction': 'BOOLEAN',
+    'junction_indel_split_length': 'INTEGER',
+    'junction_alignment_pair_limit': 'INTEGER',
+    'junction_minimum_candidates': 'INTEGER',
+    'junction_maximum_candidates': 'INTEGER',
+    'junction_candidate_length_factor': 'REAL',
+    'junction_minimum_candidate_pos_hash_score': 'INTEGER',
+    'junction_score_cutoff': 'REAL',
+    'junction_minimum_pos_hash_score': 'INTEGER',
+    'junction_minimum_side_match': 'INTEGER',
+    'junction_minimum_pr_no_read_start_per_position': 'REAL',
+    'junction_allow_suboptimal_matches': 'BOOLEAN',
+    'deletion_coverage_seed_cutoff': 'REAL',
+    'deletion_coverage_propagation_cutoff': 'REAL',
+    'call_mutations_overlapping_MC': 'BOOLEAN',
+    'consensus_score_cutoff': 'REAL',
+    'consensus_frequency_cutoff': 'REAL',
+    'consensus_minimum_variant_coverage': 'INTEGER',
+    'consensus_minimum_total_coverage': 'INTEGER',
+    'consensus_minimum_variant_coverage_each_strand': 'INTEGER',
+    'consensus_minimum_total_coverage_each_strand': 'INTEGER',
+    'consensus_reject_indel_homopolymer_length': 'INTEGER',
+    'consensus_reject_surrounding_homopolymer_length': 'INTEGER',
+    'polymorphism_score_cutoff': 'REAL',
+    'polymorphism_minimum_variant_coverage': 'INTEGER',
+    'polymorphism_minimum_total_coverage': 'INTEGER',
+    'polymorphism_minimum_variant_coverage_each_strand': 'INTEGER',
+    'polymorphism_minimum_total_coverage_each_strand': 'INTEGER',
+    'polymorphism_bias_cutoff': 'REAL',
+    'polymorphism_no_indels': 'BOOLEAN',
+    'polymorphism_reject_indel_homopolymer_length': 'INTEGER',
+    'polymorphism_reject_surrounding_homopolymer_length': 'INTEGER',
+    'max_displayed_reads': 'INTEGER',
+    'brief_html_output': 'BOOLEAN',
+    'header_genome_diff': 'TEXT',
+    'no_javascript': 'BOOLEAN',
+    'skip_RA_MC_prediction': 'BOOLEAN',
+    'skip_JC_prediction': 'BOOLEAN',
+    'skip_MC_prediction': 'BOOLEAN',
+    'keep_intermediates': 'BOOLEAN',
+    'per_position_file': 'BOOLEAN',
+    'junction_debug': 'BOOLEAN',
+    'cnv': 'BOOLEAN',
+    'cnv_tile_size': 'INTEGER',
+    'cnv_ignore_redundant': 'BOOLEAN',
+    'nanopore': 'BOOLEAN',
+}
+BRESEQ_REGISTRY_REQUIRED_COLUMNS = list(BRESEQ_REGISTRY_SCHEMA)
+
 
 class Breseq:
     """Manages breseq execution for a sample.
@@ -2140,13 +2228,20 @@ class Breseq:
     def upload_mutations(self, min_frequency: float = MIN_MUTATION_FREQUENCY) -> tuple:
         """Format this run's mutations and upsert them into the LIMS 'Mutations' table.
 
+        Before uploading any mutation rows, ensures this run's parameter set
+        is registered in 'Breseq_registry' (see ``upload_registry``) - every
+        mutation row's 'Breseq_registry_ID' must reference an existing
+        'Breseq_registry.ID' row, so the registry upload happens first and
+        any failure there aborts before mutation rows are written.
+
         Args:
             min_frequency: Minimum mutation frequency to include (see
                 ``format_mutations``).
 
         Returns:
             Tuple of (rows_inserted, rows_updated). (0, 0) if this run has no
-            mutations passing the type/frequency filter - nothing is uploaded.
+            mutations passing the type/frequency filter - nothing is
+            uploaded, and the registry is left untouched too.
         """
         from aisynbiopipeline.limsapi.config import load_config
         from aisynbiopipeline.limsapi.database import DatabaseManager
@@ -2154,6 +2249,8 @@ class Breseq:
         mutations = self.format_mutations(min_frequency=min_frequency)
         if mutations.empty:
             return (0, 0)
+
+        self.upload_registry()
 
         rows = mutations.to_dict('records')
 
@@ -2305,12 +2402,20 @@ class Breseq:
     def upload_copy_numbers(self, region_names: Dict[str, str]) -> tuple:
         """Format this run's copy numbers and upsert them into the LIMS 'Copy_numbers' table.
 
+        Before uploading any copy number rows, ensures this run's parameter
+        set is registered in 'Breseq_registry' (see ``upload_registry``) -
+        every copy number row's 'Breseq_registry_ID' must reference an
+        existing 'Breseq_registry.ID' row, so the registry upload happens
+        first and any failure there aborts before copy number rows are
+        written.
+
         Args:
             region_names: See format_copy_numbers.
 
         Returns:
             Tuple of (rows_inserted, rows_updated). (0, 0) if this run has no
-            region coverage data - nothing is uploaded.
+            region coverage data - nothing is uploaded, and the registry is
+            left untouched too.
         """
         from aisynbiopipeline.limsapi.config import load_config
         from aisynbiopipeline.limsapi.database import DatabaseManager
@@ -2318,6 +2423,8 @@ class Breseq:
         copy_numbers = self.format_copy_numbers(region_names)
         if copy_numbers.empty:
             return (0, 0)
+
+        self.upload_registry()
 
         rows = copy_numbers.to_dict('records')
 
@@ -2402,6 +2509,70 @@ class Breseq:
         db_manager.connect()
         try:
             return db_manager.delete_rows_where_any('Copy_numbers', conditions_list, soft=soft)
+        finally:
+            db_manager.disconnect()
+
+    def format_registry(self):
+        """Build a Breseq_registry-table-ready DataFrame for this run's parameters.
+
+        Unlike format_mutations/format_copy_numbers, Breseq_registry rows
+        aren't tagged with Seq_sample/Seqorder - this table is keyed purely
+        by parameter set ('ID' = this run's output folder name / version
+        hash), since multiple samples run with identical Breseq_params share
+        the same ID/row.
+
+        Returns:
+            pandas.DataFrame with exactly one row, columns ordered per
+            BRESEQ_REGISTRY_REQUIRED_COLUMNS. List-valued params (e.g.
+            junction_only_reference) are JSON-encoded to strings, since
+            SQLite can't store a list directly. 'REQUIRED_PARAMS' - a class
+            attribute artifact of Breseq_params._get_all_params_dict()'s
+            dir()-based enumeration, not a real breseq parameter - is
+            excluded. 'polymorphism_frequency_cutoff' defaults to 0.05 when
+            unset, matching the prior manual-upload convention.
+        """
+        import pandas as pd
+
+        params_dict = self.params._get_all_params_dict()
+        params_dict.pop('REQUIRED_PARAMS', None)
+
+        row = {'ID': os.path.basename(str(self.output_folder))}
+        for key, value in params_dict.items():
+            if isinstance(value, list):
+                value = json.dumps(value)
+            row[key] = value
+
+        if row.get('polymorphism_frequency_cutoff') is None:
+            row['polymorphism_frequency_cutoff'] = 0.05
+
+        for col in BRESEQ_REGISTRY_REQUIRED_COLUMNS:
+            if col not in row:
+                row[col] = None
+
+        return pd.DataFrame([row], columns=BRESEQ_REGISTRY_REQUIRED_COLUMNS)
+
+    def upload_registry(self) -> tuple:
+        """Format this run's parameters and upsert them into the LIMS 'Breseq_registry' table.
+
+        Returns:
+            Tuple of (rows_inserted, rows_updated). Re-uploading an
+            already-registered parameter set (same 'ID', e.g. from a
+            different sample run with identical Breseq_params) is a safe
+            no-op: DatabaseManager.upsert_rows dedupes by row content hash,
+            so an identical row is skipped rather than duplicated.
+        """
+        from aisynbiopipeline.limsapi.config import load_config
+        from aisynbiopipeline.limsapi.database import DatabaseManager
+
+        registry_row = self.format_registry()
+        rows = registry_row.to_dict('records')
+
+        config = load_config()
+        db_manager = DatabaseManager(config)
+        db_manager.connect()
+        try:
+            db_manager.sync_schema('Breseq_registry', BRESEQ_REGISTRY_SCHEMA)
+            return db_manager.upsert_rows('Breseq_registry', rows)
         finally:
             db_manager.disconnect()
 
