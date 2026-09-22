@@ -635,6 +635,9 @@ def _encoded_version_name_to_params(version_name: str, prefix: str = 'breseq_par
 MUTATION_TYPES = {'SNP', 'SUB', 'DEL', 'INS', 'MOB', 'AMP', 'CON', 'INV'}
 MIN_MUTATION_FREQUENCY = 0.05
 
+# Window functions accepted by `igvtools count -f` (used by coverage_to_tdf).
+VALID_IGVTOOLS_WINDOW_FUNCTIONS = {'mean', 'min', 'max', 'median', 'percentile10', 'percentile90'}
+
 # Schema for the LIMS 'Mutations' table. Mirrors the schema in
 # aisynbiopipeline/pipeline/db_update_mutations.py, which upserts the same
 # table from a CSV file - keep the two in sync if either changes.
@@ -893,7 +896,10 @@ class Breseq:
         breseq = cls.__new__(cls)
         breseq.read_paths = [Path(x) for x in read_paths]
         breseq.params = params
-        breseq.seqsample = cls._infer_seqsample(breseq.read_paths)
+        try:
+            breseq.seqsample = cls._infer_seqsample_from_output_folder(output_folder)
+        except ValueError:
+            breseq.seqsample = cls._infer_seqsample(breseq.read_paths)
         # Keep a copy of the reference on the Breseq object for easy
         # access.
         breseq.reference = breseq.params.reference
@@ -1446,6 +1452,71 @@ class Breseq:
             raise("Failed to infer read paths from log file.")
 
     @staticmethod
+    def _infer_seqsample_from_output_folder(output_folder: Path) -> SeqSample:
+        """Infer the SeqSample from the breseq output folder's location.
+
+        Assumes the standard SeqOrder/Library/SeqSample folder layout:
+        <SEQ_ORDERS>/<seqorder_name>/<library_name>/breseq/<sample_name>/<version_name>
+
+        Unlike `_infer_seqsample`, this doesn't depend on the read paths
+        recorded in log.txt at run time, so it stays correct even if the
+        SeqSample was renamed (via `SeqSample.rename()`) after this breseq
+        run was recorded - the on-disk breseq folder is renamed along with
+        the sample, but log.txt is not.
+
+        Args:
+            output_folder: Path to breseq output folder (e.g., breseq_params_v1)
+
+        Returns:
+            SeqSample the output_folder belongs to.
+
+        Raises:
+            ValueError: If the SeqSample cannot be inferred from output_folder.
+        """
+        output_folder = Path(output_folder).resolve()
+        breseq_folder = output_folder.parent
+        sample_name = breseq_folder.name
+
+        if breseq_folder.parent.name != 'breseq':
+            raise ValueError(
+                f"Cannot infer SeqSample from output_folder: expected "
+                f"{output_folder} to live under a 'breseq/<sample_name>' "
+                f"folder, but found '{breseq_folder.parent.name}'."
+            )
+
+        library_path = breseq_folder.parent.parent
+        seqorder_path = library_path.parent
+        library_name = library_path.name
+        seqorder_name = seqorder_path.name
+
+        if library_name.endswith('_Illumina'):
+            platform = 'Illumina'
+        elif library_name.endswith('_Nanopore'):
+            platform = 'Nanopore'
+        else:
+            raise ValueError(
+                f"Cannot infer SeqSample from output_folder: library folder "
+                f"'{library_name}' does not end with '_Illumina' or '_Nanopore' "
+                f"({library_path})."
+            )
+
+        expected_seqorder_path = (Path(get_seqorders_path()) / seqorder_name).resolve()
+        if expected_seqorder_path != seqorder_path:
+            raise ValueError(
+                f"Cannot infer SeqSample from output_folder: {output_folder} does "
+                f"not live under the configured sequencing orders directory "
+                f"({get_seqorders_path()})."
+            )
+
+        try:
+            seqorder = SeqOrder(seqorder_name)
+            library = Library(seqorder, platform, name=library_name)
+        except FileNotFoundError as e:
+            raise ValueError(f"Cannot infer SeqSample from output_folder {output_folder}: {e}") from e
+
+        return SeqSample(library, sample_name)
+
+    @staticmethod
     def _infer_seqsample(read_paths: List[Path]) -> SeqSample:
         """Infer the SeqSample these read_paths belong to.
 
@@ -1720,16 +1791,11 @@ class Breseq:
     def _parse_region(region: str) -> tuple:
         """Split a 'genome:start-stop' region string into (genome, start, stop).
 
-        Returns (None, None, None) if the string cannot be parsed. Duplicated
-        from breseq_summary_utils._parse_region (breseq_summary_utils imports
-        Breseq from this module, so importing the other way would be circular).
+        Returns (None, None, None) if the string cannot be parsed. See
+        region_utils.parse_region_string (canonical implementation).
         """
-        try:
-            genome, coords = region.rsplit(':', 1)
-            start_str, stop_str = coords.split('-')
-            return genome, int(start_str), int(stop_str)
-        except (ValueError, AttributeError):
-            return None, None, None
+        from aisynbiopipeline.workflows.region_utils import parse_region_string
+        return parse_region_string(region)
 
     @staticmethod
     def _parse_region_average_cov_tab(path: Union[str, Path]) -> Optional[float]:
@@ -2051,6 +2117,102 @@ class Breseq:
 
         return {'input': input_reads, 'used': used_reads, 'mapped': mapped_reads}
 
+    def coverage_to_tdf(
+        self,
+        output_path: Optional[Union[str, Path]] = None,
+        zoom: int = 7,
+        window_function: str = 'mean',
+        window_size: int = 25,
+    ) -> Path:
+        """Generate an IGV .tdf coverage track for this run's BAM via igvtools count.
+
+        Equivalent to IGV desktop's Tools > Run igvtools > Count. Defaults
+        match the manual workflow this replaces (Zoom Level 7, Window
+        Function Mean, Window Size 25). Requires `igvtools` and `samtools`
+        on PATH - igvtools is not currently declared in environment.yml,
+        install separately (e.g. via bioconda) if not already available.
+
+        Args:
+            output_path: Where to write the .tdf file. Defaults to
+                '<output_folder>/<title>_coverage.tdf'.
+            zoom: Max zoom level to precompute (igvtools -z).
+            window_function: One of VALID_IGVTOOLS_WINDOW_FUNCTIONS (igvtools -f).
+            window_size: Window size in bp (igvtools -w).
+
+        Returns:
+            The output path, as a Path.
+
+        Raises:
+            ValueError: If window_function isn't a recognized igvtools
+                window function.
+            FileNotFoundError: If this run's BAM or reference FASTA is missing.
+            RuntimeError: If samtools index or igvtools count fails
+                (including igvtools not being found on PATH at all).
+        """
+        if window_function not in VALID_IGVTOOLS_WINDOW_FUNCTIONS:
+            raise ValueError(
+                f"window_function must be one of {sorted(VALID_IGVTOOLS_WINDOW_FUNCTIONS)}, "
+                f"got {window_function!r}"
+            )
+
+        if not self.bam_path.exists():
+            raise FileNotFoundError(
+                f"BAM file not found for this run: {self.bam_path}. "
+                "Ensure the Breseq run produced the BAM file."
+            )
+
+        fasta_path = Path(self.output_folder) / 'data' / 'reference.fasta'
+        if not fasta_path.exists():
+            raise FileNotFoundError(
+                f"FASTA file not found for this run: {fasta_path}. "
+                "Ensure there is a reference.fasta file in the data dir."
+            )
+
+        # igvtools count requires an indexed BAM; breseq's own pipeline
+        # doesn't produce one (mirrors mapping.py's sort_and_index_bam
+        # samtools index call).
+        bai_path = Path(str(self.bam_path) + '.bai')
+        if not bai_path.exists():
+            index_cmd = ['samtools', 'index', str(self.bam_path)]
+            try:
+                subprocess.run(index_cmd, check=True, capture_output=True, text=True)
+            except subprocess.CalledProcessError as e:
+                raise RuntimeError(
+                    f"samtools index failed (rc={e.returncode}).\n"
+                    f"Command: {' '.join(index_cmd)}\n"
+                    f"stderr: {e.stderr}"
+                ) from e
+
+        if output_path is None:
+            output_path = Path(self.output_folder) / f'{self.title}_coverage.tdf'
+        output_path = Path(output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        igvtools_cmd = [
+            'igvtools', 'count',
+            '-z', str(zoom),
+            '-w', str(window_size),
+            '-f', window_function,
+            str(self.bam_path),
+            str(output_path),
+            str(fasta_path),
+        ]
+        try:
+            subprocess.run(igvtools_cmd, check=True, capture_output=True, text=True)
+        except FileNotFoundError as e:
+            raise RuntimeError(
+                "igvtools not found on PATH. Install IGV/igvtools (e.g. via "
+                "bioconda) to use coverage_to_tdf()."
+            ) from e
+        except subprocess.CalledProcessError as e:
+            raise RuntimeError(
+                f"igvtools count failed (rc={e.returncode}).\n"
+                f"Command: {' '.join(igvtools_cmd)}\n"
+                f"stderr: {e.stderr}"
+            ) from e
+
+        return output_path
+
     def apply_mutations(
         self,
         output_path: Union[str, Path],
@@ -2154,7 +2316,54 @@ class Breseq:
 
         return str(out_path)
 
-    
+    def to_vcf(self, output_path: Optional[Union[str, Path]] = None) -> Path:
+        """Convert this run's genome diff to VCF via gdtools GD2VCF.
+
+        VCF is a community-standard format loadable into other variant
+        viewers and downstream tools.
+
+        Args:
+            output_path: Where to write the .vcf file. Defaults to
+                '<output_folder>/output.vcf'.
+
+        Returns:
+            The output path, as a Path.
+
+        Raises:
+            FileNotFoundError: If this run's genome diff file doesn't exist.
+            RuntimeError: If gdtools GD2VCF fails (including gdtools not
+                being found on PATH at all).
+        """
+        gd_path = Path(self.gd_file)
+        if not gd_path.exists():
+            raise FileNotFoundError(f"Could not find genome diff file: {gd_path}")
+
+        if output_path is None:
+            output_path = Path(self.output_folder) / 'output.vcf'
+        output_path = Path(output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        cmd = [
+            'gdtools', 'GD2VCF',
+            '-r', str(self.reference_path),
+            '-o', str(output_path),
+            str(gd_path),
+        ]
+        try:
+            subprocess.run(cmd, check=True, capture_output=True, text=True)
+        except FileNotFoundError as e:
+            raise RuntimeError(
+                "gdtools not found on PATH. Ensure breseq/gdtools is installed."
+            ) from e
+        except subprocess.CalledProcessError as e:
+            raise RuntimeError(
+                f"gdtools GD2VCF failed (rc={e.returncode}).\n"
+                f"cmd: {' '.join(cmd)}\n"
+                f"stderr: {e.stderr}"
+            ) from e
+
+        return output_path
+
     def parse_gdiff(self):
         
         out_file = self.gd_file.replace(".gd", ".json")
