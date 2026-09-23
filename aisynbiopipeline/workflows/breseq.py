@@ -12,6 +12,7 @@ import json
 import hashlib
 import subprocess
 import shlex
+import tempfile
 import time
 from pathlib import Path
 from typing import List, Optional, Dict, Any, Union
@@ -2117,37 +2118,22 @@ class Breseq:
 
         return {'input': input_reads, 'used': used_reads, 'mapped': mapped_reads}
 
-    def coverage_to_tdf(
-        self,
-        output_path: Optional[Union[str, Path]] = None,
-        zoom: int = 7,
-        window_function: str = 'mean',
-        window_size: int = 25,
-    ) -> Path:
-        """Generate an IGV .tdf coverage track for this run's BAM via igvtools count.
+    def _validate_coverage_inputs(self, window_function: str) -> Path:
+        """Shared setup for raw_coverage_to_tdf/normalized_coverage_to_tdf.
 
-        Equivalent to IGV desktop's Tools > Run igvtools > Count. Defaults
-        match the manual workflow this replaces (Zoom Level 7, Window
-        Function Mean, Window Size 25). Requires `igvtools` and `samtools`
-        on PATH - igvtools is not currently declared in environment.yml,
-        install separately (e.g. via bioconda) if not already available.
-
-        Args:
-            output_path: Where to write the .tdf file. Defaults to
-                '<output_folder>/<title>_coverage.tdf'.
-            zoom: Max zoom level to precompute (igvtools -z).
-            window_function: One of VALID_IGVTOOLS_WINDOW_FUNCTIONS (igvtools -f).
-            window_size: Window size in bp (igvtools -w).
+        Validates window_function, checks this run's BAM/reference FASTA
+        exist, and indexes the BAM via samtools if no .bai exists yet
+        (breseq's own pipeline doesn't produce one - mirrors mapping.py's
+        sort_and_index_bam samtools index call).
 
         Returns:
-            The output path, as a Path.
+            This run's reference FASTA path.
 
         Raises:
             ValueError: If window_function isn't a recognized igvtools
                 window function.
             FileNotFoundError: If this run's BAM or reference FASTA is missing.
-            RuntimeError: If samtools index or igvtools count fails
-                (including igvtools not being found on PATH at all).
+            RuntimeError: If samtools index fails.
         """
         if window_function not in VALID_IGVTOOLS_WINDOW_FUNCTIONS:
             raise ValueError(
@@ -2168,9 +2154,6 @@ class Breseq:
                 "Ensure there is a reference.fasta file in the data dir."
             )
 
-        # igvtools count requires an indexed BAM; breseq's own pipeline
-        # doesn't produce one (mirrors mapping.py's sort_and_index_bam
-        # samtools index call).
         bai_path = Path(str(self.bam_path) + '.bai')
         if not bai_path.exists():
             index_cmd = ['samtools', 'index', str(self.bam_path)]
@@ -2182,6 +2165,47 @@ class Breseq:
                     f"Command: {' '.join(index_cmd)}\n"
                     f"stderr: {e.stderr}"
                 ) from e
+
+        return fasta_path
+
+    def raw_coverage_to_tdf(
+        self,
+        output_path: Optional[Union[str, Path]] = None,
+        zoom: int = 7,
+        window_function: str = 'mean',
+        window_size: int = 25,
+    ) -> Path:
+        """Generate an IGV .tdf coverage track for this run's BAM via igvtools count.
+
+        Equivalent to IGV desktop's Tools > Run igvtools > Count. Defaults
+        match the manual workflow this replaces (Zoom Level 7, Window
+        Function Mean, Window Size 25). Requires `igvtools` and `samtools`
+        on PATH - igvtools is not currently declared in environment.yml,
+        install separately (e.g. via bioconda) if not already available.
+
+        This is raw, unnormalized read depth - not directly comparable
+        across samples with different total sequencing yield. See
+        normalized_coverage_to_tdf for a version scaled by this run's
+        average genome coverage.
+
+        Args:
+            output_path: Where to write the .tdf file. Defaults to
+                '<output_folder>/<title>_coverage.tdf'.
+            zoom: Max zoom level to precompute (igvtools -z).
+            window_function: One of VALID_IGVTOOLS_WINDOW_FUNCTIONS (igvtools -f).
+            window_size: Window size in bp (igvtools -w).
+
+        Returns:
+            The output path, as a Path.
+
+        Raises:
+            ValueError: If window_function isn't a recognized igvtools
+                window function.
+            FileNotFoundError: If this run's BAM or reference FASTA is missing.
+            RuntimeError: If samtools index or igvtools count fails
+                (including igvtools not being found on PATH at all).
+        """
+        fasta_path = self._validate_coverage_inputs(window_function)
 
         if output_path is None:
             output_path = Path(self.output_folder) / f'{self.title}_coverage.tdf'
@@ -2202,7 +2226,7 @@ class Breseq:
         except FileNotFoundError as e:
             raise RuntimeError(
                 "igvtools not found on PATH. Install IGV/igvtools (e.g. via "
-                "bioconda) to use coverage_to_tdf()."
+                "bioconda) to use raw_coverage_to_tdf()."
             ) from e
         except subprocess.CalledProcessError as e:
             raise RuntimeError(
@@ -2210,6 +2234,134 @@ class Breseq:
                 f"Command: {' '.join(igvtools_cmd)}\n"
                 f"stderr: {e.stderr}"
             ) from e
+
+        return output_path
+
+    def normalized_coverage_to_tdf(
+        self,
+        output_path: Optional[Union[str, Path]] = None,
+        zoom: int = 7,
+        window_function: str = 'mean',
+        window_size: int = 25,
+    ) -> Path:
+        """Generate an IGV .tdf coverage track normalized by this run's average
+        genome coverage, so tracks from different samples are comparable
+        regardless of differing total sequencing depth.
+
+        igvtools count has no cross-sample normalization option, so this
+        runs igvtools count to a .wig file (raw windowed coverage; .bedgraph
+        was tried first but this igvtools build silently writes nothing for
+        that extension), divides every value by self.avg_coverage (1.0 in
+        the resulting track means "this sample's own average coverage" -
+        the same basis format_copy_numbers/get_junction_copy_numbers
+        already use for copy-number calculations), then converts the
+        normalized .wig to .tdf via igvtools totdf.
+
+        Args:
+            output_path: Where to write the .tdf file. Defaults to
+                '<output_folder>/<title>_coverage_normalized.tdf'.
+            zoom: Max zoom level to precompute (igvtools totdf -z).
+            window_function: One of VALID_IGVTOOLS_WINDOW_FUNCTIONS
+                (igvtools count -f).
+            window_size: Window size in bp (igvtools count -w).
+
+        Returns:
+            The output path, as a Path.
+
+        Raises:
+            ValueError: If window_function isn't recognized, or this run's
+                average coverage is unknown (self.avg_coverage is None/0).
+            FileNotFoundError: If this run's BAM or reference FASTA is missing.
+            RuntimeError: If samtools index, igvtools count, or igvtools
+                totdf fails (including igvtools not being found on PATH at
+                all, or silently producing no output file).
+        """
+        fasta_path = self._validate_coverage_inputs(window_function)
+
+        if not self.avg_coverage:
+            raise ValueError(
+                f"Cannot normalize: this run's average coverage is unknown "
+                f"(self.avg_coverage={self.avg_coverage!r}). Ensure "
+                "data/summary.json exists and was parsed successfully."
+            )
+
+        if output_path is None:
+            output_path = Path(self.output_folder) / f'{self.title}_coverage_normalized.tdf'
+        output_path = Path(output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            raw_wig = Path(tmp_dir) / 'raw.wig'
+            normalized_wig = Path(tmp_dir) / 'normalized.wig'
+
+            count_cmd = [
+                'igvtools', 'count',
+                '-w', str(window_size),
+                '-f', window_function,
+                str(self.bam_path),
+                str(raw_wig),
+                str(fasta_path),
+            ]
+            try:
+                subprocess.run(count_cmd, check=True, capture_output=True, text=True)
+            except FileNotFoundError as e:
+                raise RuntimeError(
+                    "igvtools not found on PATH. Install IGV/igvtools (e.g. via "
+                    "bioconda) to use normalized_coverage_to_tdf()."
+                ) from e
+            except subprocess.CalledProcessError as e:
+                raise RuntimeError(
+                    f"igvtools count failed (rc={e.returncode}).\n"
+                    f"Command: {' '.join(count_cmd)}\n"
+                    f"stderr: {e.stderr}"
+                ) from e
+            if not raw_wig.exists():
+                raise RuntimeError(
+                    f"igvtools count did not produce an output file (rc=0, but "
+                    f"{raw_wig} is missing).\nCommand: {' '.join(count_cmd)}"
+                )
+
+            # igvtools count writes WIG as "track ..."/"variableStep chrom=... "
+            # header lines (no tabs - the whole line fails the float() parse
+            # below and is passed through unchanged) followed by
+            # "position\tvalue" lines - only the last tab-separated column is
+            # ever a numeric value.
+            with open(raw_wig, 'r') as src, open(normalized_wig, 'w') as dst:
+                for line in src:
+                    parts = line.rstrip('\n').split('\t')
+                    try:
+                        value = float(parts[-1])
+                    except (ValueError, IndexError):
+                        dst.write(line)
+                        continue
+                    parts[-1] = f"{value / self.avg_coverage:.6g}"
+                    dst.write('\t'.join(parts) + '\n')
+
+            totdf_cmd = [
+                'igvtools', 'totdf',
+                '-z', str(zoom),
+                str(normalized_wig),
+                str(output_path),
+                str(fasta_path),
+            ]
+            try:
+                subprocess.run(totdf_cmd, check=True, capture_output=True, text=True)
+            except FileNotFoundError as e:
+                raise RuntimeError(
+                    "igvtools not found on PATH. Install IGV/igvtools (e.g. via "
+                    "bioconda) to use normalized_coverage_to_tdf()."
+                ) from e
+            except subprocess.CalledProcessError as e:
+                raise RuntimeError(
+                    f"igvtools totdf failed (rc={e.returncode}).\n"
+                    f"Command: {' '.join(totdf_cmd)}\n"
+                    f"stderr: {e.stderr}"
+                ) from e
+            if not output_path.exists():
+                raise RuntimeError(
+                    f"igvtools totdf did not produce an output file (rc=0, but "
+                    f"{output_path} is missing).\nCommand: {' '.join(totdf_cmd)}"
+                )
 
         return output_path
 
