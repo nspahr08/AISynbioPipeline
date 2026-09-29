@@ -212,14 +212,11 @@ def _parse_region(region):
     """Split a ``"genome:start-stop"`` region string into its parts.
 
     Returns a tuple ``(genome, start, stop)`` where ``start``/``stop`` are ints,
-    or ``(None, None, None)`` if the string cannot be parsed.
+    or ``(None, None, None)`` if the string cannot be parsed. See
+    region_utils.parse_region_string (canonical implementation).
     """
-    try:
-        genome, coords = region.rsplit(':', 1)
-        start_str, stop_str = coords.split('-')
-        return genome, int(start_str), int(stop_str)
-    except (ValueError, AttributeError):
-        return None, None, None
+    from aisynbiopipeline.workflows.region_utils import parse_region_string
+    return parse_region_string(region)
 
 
 # Column order expected by aisynbiopipeline/pipeline/db_update_copy_numbers.py.
