@@ -217,10 +217,10 @@ def count_mapped_reads(bam_file):
 def parse_bowtie2_log(log_file):
     """
     Parse bowtie2 log file to extract the overall alignment rate.
-    
+
     Args:
         log_file: Path to the bowtie2 log file
-        
+
     Returns:
         float: The overall alignment rate as a percentage, or None if not found
     """
@@ -233,6 +233,37 @@ def parse_bowtie2_log(log_file):
     except (FileNotFoundError, ValueError, IndexError):
         return None
     return None
+
+
+def parse_bowtie2_counts(log_file):
+    """Parse a bowtie2 log file's unpaired-alignment summary into read counts.
+
+    Args:
+        log_file: Path to the bowtie2 log file
+
+    Returns:
+        dict with 'total_reads', 'aligned_0_times', 'aligned_1_time',
+        'aligned_gt1_times' (all int), or None if the expected lines aren't found.
+    """
+    counts = {}
+    try:
+        with open(log_file, 'r') as f:
+            for line in f:
+                stripped = line.strip()
+                if stripped.endswith('reads; of these:'):
+                    counts['total_reads'] = int(stripped.split()[0])
+                elif 'aligned 0 times' in stripped:
+                    counts['aligned_0_times'] = int(stripped.split()[0])
+                elif 'aligned exactly 1 time' in stripped:
+                    counts['aligned_1_time'] = int(stripped.split()[0])
+                elif 'aligned >1 times' in stripped:
+                    counts['aligned_gt1_times'] = int(stripped.split()[0])
+    except (FileNotFoundError, ValueError, IndexError):
+        return None
+    required = ('total_reads', 'aligned_0_times', 'aligned_1_time', 'aligned_gt1_times')
+    if not all(k in counts for k in required):
+        return None
+    return counts
 
 
 def sort_and_index_bam(sam_file):
