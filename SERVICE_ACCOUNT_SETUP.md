@@ -61,8 +61,8 @@ This guide explains how to set up a Google Cloud Platform service account for ac
 1. Open `aisynbiopipeline/limsapi/config.json`
 2. Update the `spreadsheet_id` field with your Google Sheets ID:
    - The spreadsheet ID is in the URL: `https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}/edit`
-   - For example, if your URL is `https://docs.google.com/spreadsheets/d/1Rs5WeIy4bXRKL6DRJ41S3_NAc8JUHdeL7oDya5JEvE4/edit`
-   - Your spreadsheet ID is: `1Rs5WeIy4bXRKL6DRJ41S3_NAc8JUHdeL7oDya5JEvE4`
+   - For example, if your URL is `https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz1234567890abcdef/edit`
+   - Your spreadsheet ID is: `1AbCdEfGhIjKlMnOpQrStUvWxYz1234567890abcdef`
 
 ## Step 8: Test the Connection
 
