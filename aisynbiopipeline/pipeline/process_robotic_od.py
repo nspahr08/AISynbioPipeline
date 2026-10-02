@@ -22,9 +22,9 @@ folder ID, it runs the following transformations:
      unique file_ID and resets its within-phase index after a restart; this
      overwrites `transfer` with the cumulative value while leaving the raw
      per-phase index in `plate_index`.
-  2c. Renumber each series so its transfer numbers start at 1
-     (normalize_transfer_start). Only affects datasets from an experiment
-     restarted mid-run (whose earliest transfer is > 1); a no-op otherwise.
+  2c. Renumber each series so its transfer numbers start at 0
+     (normalize_transfer_start), by subtracting each series' minimum transfer
+     from all of its transfers.
   3. Resolve the plate layout: load and verify the given file
      (load_and_verify_plate_layout), or, when plate_layout is "-", synthesize
      a one-plotting-group-per-well layout from the data itself
@@ -299,10 +299,10 @@ def main():
     logger.info('Computed cumulative transfer numbers across run phases')
 
     # ------------------------------------------------------------------
-    # 2c. Renumber each series so its transfer numbers start at 1
+    # 2c. Renumber each series so its transfer numbers start at 0
     # ------------------------------------------------------------------
     data = normalize_transfer_start(data)
-    logger.info('Normalized per-series transfer numbering to start at 1')
+    logger.info('Normalized per-series transfer numbering to start at 0')
 
     # ------------------------------------------------------------------
     # 3. Resolve the plate layout (from file, or synthesized per-well)
