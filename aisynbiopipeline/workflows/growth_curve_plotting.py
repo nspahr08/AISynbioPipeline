@@ -20,6 +20,11 @@ from matplotlib.ticker import LogFormatter, LogLocator
 # Alternating subtle background colors used to mark robot run phases.
 RUN_PHASE_SHADE_COLORS = ['#dbe9f6', '#f6ecdb']
 
+# Subtle background colors cycled across annotated transfer regions
+# (see :func:`annotate_transfers`). Kept distinct so adjacent regions read apart.
+TRANSFER_SHADE_COLORS = ['#dbe9f6', '#f6ecdb', '#e3f6db', '#f6dbe6',
+                         '#e9dbf6', '#dbf6f0']
+
 
 def annotate_run_phases(ax, df, label_y=0.02, xmap=None):
     """Shade the datetime span of each robot run phase behind the curves.
@@ -57,8 +62,189 @@ def annotate_run_phases(ax, df, label_y=0.02, xmap=None):
         center = row['min'] + (row['max'] - row['min']) / 2
         ax.text(m(center), label_y, f'Run {i + 1}',
                 transform=ax.get_xaxis_transform(),
-                ha='center', va='bottom', fontsize=10, color='#555555',
+                ha='center', va='bottom', fontsize=13, color='#555555',
                 zorder=3)
+
+
+# Module-level alias so the plotting functions can still reach this helper in
+# scopes where a parameter named ``annotate_run_phases`` shadows the global name.
+_shade_run_phases = annotate_run_phases
+
+
+def annotate_transfers(ax, df, annotations, annotate_run_phases=True,
+                       xmap=None, label_y=0.02):
+    """Shade selected transfer-number regions behind the curves and label them.
+
+    This is an alternative to :func:`annotate_run_phases`: instead of shading the
+    robot run phases, it shades user-chosen spans of transfers (e.g. a change in
+    media or transfer interval) read from an annotation table, giving each region
+    a subtle background color and a text label.
+
+    The two shadings both draw full-height background bands and would overlap, so
+    they are mutually exclusive: ``annotate_run_phases`` **must** be ``False``
+    (otherwise a ``ValueError`` is raised). When called through
+    :func:`plot_OD_replicates` / :func:`plot_OD_contam`, pass
+    ``annotate_run_phases=False`` to that plotting function.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axis to shade (the growth-curve axis).
+    df : pandas.DataFrame
+        The plotted data. Must contain ``series``, ``transfer`` and ``datetime``
+        columns; transfer numbers are interpreted per ``series`` (matching the
+        pipeline's per-series numbering).
+    annotations : str, pathlib.Path, or pandas.DataFrame
+        Annotation table, or a path to a CSV of one, with columns:
+        ``series``, ``start_transfer``, ``stop_transfer``, ``label``.
+        ``start_transfer`` / ``stop_transfer`` are whole transfer numbers
+        (inclusive); either may be left blank to mean "from the series' first
+        transfer" / "to the series' last transfer". Only rows whose ``series``
+        is present in ``df`` are drawn (so one experiment-wide CSV can serve many
+        single-series plots).
+    annotate_run_phases : bool, default True
+        Guard flag reflecting whether run-phase shading is on. Must be ``False``;
+        the default is ``True`` so that forgetting to turn run phases off raises
+        rather than silently overlaps.
+    xmap : types.SimpleNamespace or None, default None
+        Active time-axis map from :func:`compress_time_axis`; when active, region
+        bounds and label centers are mapped through it, exactly as in
+        :func:`annotate_run_phases`.
+    label_y : float, default 0.02
+        Vertical position of region labels in axes fraction (0 = bottom).
+
+    Raises
+    ------
+    ValueError
+        If ``annotate_run_phases`` is not ``False``; if the table is missing
+        required columns, has non-integer / negative transfers, blank labels, or
+        overlapping regions within a series; or if no ``series`` in the table
+        matches ``df`` or a referenced transfer is outside the data's range.
+    """
+    # ----- mutual exclusion with run-phase shading -----
+    if annotate_run_phases:
+        raise ValueError(
+            "annotate_transfers requires run-phase shading to be off; call the "
+            "plotting function with annotate_run_phases=False (both draw "
+            "full-height background bands and would overlap)."
+        )
+
+    # ----- load + structural validation of the annotation table -----
+    if isinstance(annotations, pd.DataFrame):
+        ann = annotations.copy()
+    else:
+        # utf-8-sig strips a leading BOM so the first column stays 'series'.
+        ann = pd.read_csv(annotations, encoding='utf-8-sig')
+
+    required = ['series', 'start_transfer', 'stop_transfer', 'label']
+    missing = [c for c in required if c not in ann.columns]
+    if missing:
+        raise ValueError(
+            f"Transfer annotation table is missing required column(s): {missing}. "
+            f"Expected columns: {required}."
+        )
+    if len(ann) == 0:
+        raise ValueError("Transfer annotation table is empty.")
+
+    ann['series'] = ann['series'].astype(str).str.strip()
+    ann['label'] = ann['label'].astype(str).str.strip()
+    if (ann['series'] == '').any() or ann['series'].isin(['nan']).any():
+        raise ValueError("Every annotation row must have a non-empty 'series'.")
+    if (ann['label'] == '').any() or ann['label'].isin(['nan']).any():
+        raise ValueError("Every annotation row must have a non-empty 'label'.")
+
+    def _parse_transfers(col):
+        """Parse a transfer column to nullable ints; blank -> NA."""
+        raw = ann[col].astype(str).str.strip()
+        blank = raw.isin(['', 'nan', 'None', '<NA>'])
+        num = pd.to_numeric(raw.where(~blank), errors='coerce')
+        bad = (~blank) & num.isna()
+        if bad.any():
+            raise ValueError(
+                f"Column '{col}' must contain whole transfer numbers or be "
+                f"blank; got invalid value(s): "
+                f"{ann.loc[bad, col].tolist()}."
+            )
+        present = num.dropna()
+        if ((present % 1) != 0).any() or (present < 0).any():
+            raise ValueError(
+                f"Column '{col}' must contain non-negative whole transfer "
+                f"numbers; got: {present.tolist()}."
+            )
+        return num.astype('Int64')
+
+    ann['start_transfer'] = _parse_transfers('start_transfer')
+    ann['stop_transfer'] = _parse_transfers('stop_transfer')
+
+    # ----- match the data: only draw series present in df -----
+    df_series = df['series'].astype(str).str.strip()
+    data_series = set(df_series.unique())
+    draw_series = [s for s in ann['series'].unique() if s in data_series]
+    if not draw_series:
+        raise ValueError(
+            "No series in the annotation table matches the data. "
+            f"Table series: {sorted(ann['series'].unique())}; "
+            f"data series: {sorted(data_series)}."
+        )
+
+    transfers = pd.to_numeric(df['transfer'], errors='coerce')
+    datetimes = pd.to_datetime(df['datetime'], errors='coerce')
+    m = ((lambda v: xmap.map([v])[0])
+         if (xmap is not None and xmap.active) else (lambda v: v))
+
+    for s in draw_series:
+        rows = ann[ann['series'] == s].copy()
+        sel = (df_series == s) & transfers.notna() & datetimes.notna()
+        s_transfers = transfers[sel]
+        s_datetimes = datetimes[sel]
+        if s_transfers.empty:
+            raise ValueError(f"Series '{s}' has no usable transfer/datetime data.")
+        tmin, tmax = int(s_transfers.min()), int(s_transfers.max())
+
+        # Resolve open-ended bounds to the series' first/last transfer.
+        rows['start'] = rows['start_transfer'].fillna(tmin).astype(int)
+        rows['stop'] = rows['stop_transfer'].fillna(tmax).astype(int)
+        rows = rows.sort_values(['start', 'stop']).reset_index(drop=True)
+
+        # Validate each region against the data and against its neighbors.
+        prev_stop = None
+        for _, r in rows.iterrows():
+            start, stop = r['start'], r['stop']
+            if start > stop:
+                raise ValueError(
+                    f"Series '{s}': region '{r['label']}' has start_transfer "
+                    f"({start}) greater than stop_transfer ({stop})."
+                )
+            if start < tmin or stop > tmax:
+                raise ValueError(
+                    f"Series '{s}': region '{r['label']}' spans transfers "
+                    f"{start}-{stop}, outside the data's range {tmin}-{tmax}."
+                )
+            if start not in s_transfers.values or stop not in s_transfers.values:
+                raise ValueError(
+                    f"Series '{s}': region '{r['label']}' references transfer "
+                    f"{start if start not in s_transfers.values else stop}, "
+                    f"which is not present in the data."
+                )
+            if prev_stop is not None and start < prev_stop:
+                raise ValueError(
+                    f"Series '{s}': region '{r['label']}' (starts at {start}) "
+                    f"overlaps the previous region (ends at {prev_stop}). "
+                    f"Regions may touch at a shared boundary but not overlap."
+                )
+            prev_stop = stop
+
+        # Draw each region: span [first datetime of start, last datetime of stop].
+        for i, r in rows.iterrows():
+            left = s_datetimes[s_transfers == r['start']].min()
+            right = s_datetimes[s_transfers == r['stop']].max()
+            color = TRANSFER_SHADE_COLORS[i % len(TRANSFER_SHADE_COLORS)]
+            ax.axvspan(m(left), m(right), facecolor=color, alpha=0.5, zorder=0)
+            center = left + (right - left) / 2
+            ax.text(m(center), label_y, r['label'],
+                    transform=ax.get_xaxis_transform(),
+                    ha='center', va='bottom', fontsize=13, color='#555555',
+                    zorder=3)
 
 
 def compress_time_axis(datetimes, max_gap_hours=24):
@@ -125,7 +311,8 @@ def draw_axis_breaks(ax, xpositions, d=0.008):
 
 def plot_OD_replicates(df, subtract_background=False, blank=False,
                        yscale='log', append_title='', pdf=None, png=False,
-                       png_path=None, max_gap_hours=24):
+                       png_path=None, max_gap_hours=24,
+                       annotate_run_phases=True, transfer_annotations=None):
     """
     Plot optical density growth curves for experimental replicates.
 
@@ -166,6 +353,14 @@ def plot_OD_replicates(df, subtract_background=False, blank=False,
         marked with diagonal break marks, so the actual data fills the plot.
         Applied automatically only when such a gap exists; otherwise the x-axis
         is unchanged.
+    annotate_run_phases : bool, default True
+        If True (and no ``transfer_annotations`` is given), shade the robot run
+        phases behind the curves (see :func:`annotate_run_phases`). Set to False
+        to disable, which is also required when using ``transfer_annotations``.
+    transfer_annotations : str, pathlib.Path, pandas.DataFrame, or None, default None
+        If provided, shade user-chosen transfer regions from this annotation
+        table (CSV path or DataFrame) instead of the run phases (see
+        :func:`annotate_transfers`). Requires ``annotate_run_phases=False``.
 
     Returns
     -------
@@ -175,7 +370,9 @@ def plot_OD_replicates(df, subtract_background=False, blank=False,
     Raises
     ------
     ValueError
-        If dataframe contains multiple plotting groups (use separate calls)
+        If dataframe contains multiple plotting groups (use separate calls), or
+        if ``transfer_annotations`` is given without ``annotate_run_phases=False``
+        or the annotation table is unsound / does not match the data.
     """
 
     # ===== DATA VALIDATION =====
@@ -308,8 +505,13 @@ def plot_OD_replicates(df, subtract_background=False, blank=False,
                      labels=df['transfer'].sort_values().unique())
     secax.set_xlabel('transfer')
 
-    # Indicate robot run-phase time ranges (only drawn when >1 phase present).
-    annotate_run_phases(ax, df, xmap=xmap)
+    # Background shading: either custom transfer regions from an annotation table
+    # or the robot run-phase ranges (default). The two are mutually exclusive.
+    if transfer_annotations is not None:
+        annotate_transfers(ax, df, transfer_annotations,
+                           annotate_run_phases=annotate_run_phases, xmap=xmap)
+    elif annotate_run_phases:
+        _shade_run_phases(ax, df, xmap=xmap)
 
     # ===== FINALIZE PLOT =====
     plt.title(append_title, fontsize=20, y=1.15)
@@ -333,7 +535,8 @@ def plot_OD_replicates(df, subtract_background=False, blank=False,
 
 def plot_OD_contam(df, subtract_background=False, yscale='log',
                    append_title='', pdf=None, png=False, png_path=None,
-                   max_gap_hours=24):
+                   max_gap_hours=24,
+                   annotate_run_phases=True, transfer_annotations=None):
     """
     Plot contamination monitoring data with outlier detection.
 
@@ -369,6 +572,14 @@ def plot_OD_contam(df, subtract_background=False, yscale='log',
         marked with diagonal break marks, so the actual data fills the plot.
         Applied automatically only when such a gap exists; otherwise the x-axis
         is unchanged.
+    annotate_run_phases : bool, default True
+        If True (and no ``transfer_annotations`` is given), shade the robot run
+        phases behind the curves (see :func:`annotate_run_phases`). Set to False
+        to disable, which is also required when using ``transfer_annotations``.
+    transfer_annotations : str, pathlib.Path, pandas.DataFrame, or None, default None
+        If provided, shade user-chosen transfer regions from this annotation
+        table (CSV path or DataFrame) instead of the run phases (see
+        :func:`annotate_transfers`). Requires ``annotate_run_phases=False``.
 
     Returns
     -------
@@ -378,7 +589,9 @@ def plot_OD_contam(df, subtract_background=False, yscale='log',
     Raises
     ------
     ValueError
-        If dataframe contains readings other than 'contam'
+        If dataframe contains readings other than 'contam', or if
+        ``transfer_annotations`` is given without ``annotate_run_phases=False``
+        or the annotation table is unsound / does not match the data.
     """
     # ===== DATA VALIDATION =====
     if len(df) == 0 :
@@ -480,8 +693,13 @@ def plot_OD_contam(df, subtract_background=False, yscale='log',
                      labels=transfer_starts.index)
     secax.set_xlabel('transfer')
 
-    # Indicate robot run-phase time ranges (only drawn when >1 phase present).
-    annotate_run_phases(ax, df, xmap=xmap)
+    # Background shading: either custom transfer regions from an annotation table
+    # or the robot run-phase ranges (default). The two are mutually exclusive.
+    if transfer_annotations is not None:
+        annotate_transfers(ax, df, transfer_annotations,
+                           annotate_run_phases=annotate_run_phases, xmap=xmap)
+    elif annotate_run_phases:
+        _shade_run_phases(ax, df, xmap=xmap)
 
     # ===== FINALIZE PLOT =====
     plt.title(append_title + " ", fontsize=20)
