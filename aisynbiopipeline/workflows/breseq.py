@@ -1888,8 +1888,7 @@ class Breseq:
 
         Parses this run's genome diff for JC entries at or above
         frequency_threshold. For each one where both breakpoints land on the
-        same seq_id (the common case for IS-element-mediated tandem
-        duplications/deletions), computes the average coverage of the region
+        same seq_id (reference genome), computes the average coverage of the region
         spanned by the two breakpoints (via get_region_average_coverage) and
         divides by this run's reference genome average coverage
         (self.avg_coverage) to get a copy number. Junctions whose two
