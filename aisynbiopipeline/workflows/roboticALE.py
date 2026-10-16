@@ -3,6 +3,7 @@ Robotic ALE data processing module.
 """
 
 import pandas as pd
+import numpy as np
 from pathlib import Path
 import shutil
 import re
@@ -227,54 +228,57 @@ def load_and_verify_robotic_od_data(data_folder, file_name_pattern, destination_
     return copied_files
 
 
+# Row-major (row outer, column inner) order of the 8x12 plate, matching how each
+# plate-reader file is flattened below. Precomputed once since it never changes.
+_PLATE_ROW_IDX = np.repeat(np.arange(8), 12)      # 0,0,...,0,1,1,...  (len 96)
+_PLATE_COL_IDX = np.tile(np.arange(12), 8)        # 0,1,...,11,0,1,...  (len 96)
+_PLATE_WELLS = ["ABCDEFGH"[r] + str(c + 1)        # A1,A2,...,A12,B1,... (len 96)
+                for r, c in zip(_PLATE_ROW_IDX, _PLATE_COL_IDX)]
+
+
 def extract_robotic_od_data_to_df(
     data_files: list[str],
     fname_pattern,
 ):
-    # Initialize data df
-    data = pd.DataFrame()
-    
     # Define file pattern for plate reader files
     fname_pattern = re.compile(fname_pattern)
-    
-    # Read info from plate reader file names and file content into df
+
+    # Build one tidy frame per file, then concat once at the end. Concatenating
+    # inside the per-well loop is quadratic (each step copies the whole growing
+    # frame); a single concat of per-file frames is linear.
+    per_file_frames = []
     for f in data_files:
-        # Initialize row in dataframe
-        data_row = {}
         match = fname_pattern.match(os.path.basename(f))
-        
-        # Parse info contained in plate reader file name
-        data_row['filename'] = f
-        data_row['experiment'] = str(match.group('experiment')) 
-        data_row['file_ID'] = str(match.group('uniqueID'))
-        data_row['timestamp'] = int(match.group('timestamp'))
-        data_row['series'] = str(match.group('series'))
-        data_row['plate_index'] = int(match.group('transfer'))
-        data_row['transfer'] = int(match.group('transfer'))
-        data_row['reading'] = str(match.group('timepoint'))
-   
-        # Read plate reader file
+
+        # Read the 8x12 plate and flatten it row-major to align with the
+        # precomputed row/column/well indices.
         datafile = pd.read_csv(f, header=None)
+        od = datafile.iloc[0:8, 0:12].to_numpy().flatten()
 
-        # Process plate data
-        for row in range(8):
-            for col in range(12):
-                data_row['row'] = row
-                data_row['column'] = col
-                data_row['od'] = datafile.iloc[row, col]
-                data = pd.concat([data, pd.Series(data_row).to_frame().T])
+        # Parse the filename once; scalars broadcast across all 96 wells.
+        timestamp = int(match.group('timestamp'))
+        per_file_frames.append(pd.DataFrame({
+            'filename': f,
+            'experiment': str(match.group('experiment')),
+            'file_ID': str(match.group('uniqueID')),
+            'timestamp': timestamp,
+            'series': str(match.group('series')),
+            'plate_index': int(match.group('transfer')),
+            'transfer': int(match.group('transfer')),
+            'reading': str(match.group('timepoint')),
+            'row': _PLATE_ROW_IDX,
+            'column': _PLATE_COL_IDX,
+            'od': od,
+            'well': _PLATE_WELLS,
+            # Same local-time conversion as before; one call per file (all 96
+            # wells share the file's timestamp) instead of one call per well.
+            'datetime': datetime.fromtimestamp(timestamp).isoformat(),
+        }))
 
-    data.reset_index(inplace=True, drop=True)
+    if not per_file_frames:
+        return pd.DataFrame()
 
-    # Translate row and column numbers to well names
-    data['well'] = data.apply(
-        lambda x: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'][x['row']] + str(x['column']+1), axis=1
-    )
-    
-    # Translate timestamp into isoformat time
-    data['datetime'] = data['timestamp'].apply(
-        lambda x: datetime.fromtimestamp(x).isoformat()
-    )
+    data = pd.concat(per_file_frames, ignore_index=True)
     data['datetime'] = pd.to_datetime(data['datetime'])
 
     return data
@@ -545,12 +549,39 @@ def correct_timestamps(df, path_to_ats_folder):
         if filename.endswith('.csv'):
             ats_df = pd.concat([ats_df, pd.read_csv(os.path.join(path_to_ats_folder, filename))])
 
-    # Remove readings files for which there are no accurate timestamps
+    # Match each reading file to its accurate timestamp by basename. Compute the
+    # two mismatch sets directly so we can warn about either side failing to
+    # match, then inner-merge to keep only readings that have a timestamp.
     df['file_basename'] = df['filename'].transform(lambda x: os.path.basename(x))
-    df = pd.merge(df, ats_df, left_on='file_basename', right_on='bmg filename', how='outer')
-    df = df.dropna(subset=['bmg filename'])
+    reading_files = set(df['file_basename'].dropna())
+    ats_files = set(ats_df['bmg filename'].dropna())
+
+    # Readings with no accurate timestamp (dropped below): warn so a missing or
+    # not-yet-available ATS file doesn't silently discard data.
+    no_ats = sorted(reading_files - ats_files)
+    if no_ats:
+        warnings.warn(
+            "correct_timestamps: %d reading file(s) have no accurate timestamp "
+            "and were dropped: %s" % (len(no_ats), no_ats)
+        )
+
+    # Accurate timestamps with no corresponding reading (ignored below): warn so
+    # an extra/stale ATS entry doesn't go unnoticed.
+    no_reading = sorted(ats_files - reading_files)
+    if no_reading:
+        warnings.warn(
+            "correct_timestamps: %d accurate-timestamp entr(y/ies) have no "
+            "corresponding reading in the data and were ignored: %s"
+            % (len(no_reading), no_reading)
+        )
+
+    # Inner merge keeps only reading files that matched an accurate timestamp.
+    # Unlike an outer merge it introduces no NaN rows, so integer columns such
+    # as `transfer` keep their int dtype instead of being upcast to float.
+    df = pd.merge(df, ats_df, left_on='file_basename', right_on='bmg filename',
+                  how='inner')
     df.drop(columns=['datetime'], inplace=True)
-    
+
     df['utc timestamp'].transform(lambda x: datetime.strptime(x, '%Y-%m-%d %H:%M:%S.%f'))
     df.rename(columns={'utc timestamp': 'datetime'}, inplace=True)
     df['datetime'] = pd.to_datetime(df['datetime'])
