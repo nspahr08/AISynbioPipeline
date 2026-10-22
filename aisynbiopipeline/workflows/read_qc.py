@@ -41,9 +41,20 @@ def run_fastp(path_to_fwd, path_to_rev, path_to_fwd_out, path_to_rev_out, thread
 
 
 def run_filtlong(input_fastq, output_dir, min_length=1000, keep_percent=90):
-    outfile = os.path.basename(input_fastq).replace('.fastq.gz', '_filtered.fastq.gz').replace('.fastq', '_filtered.fastq.gz')
-    outfile_path = os.path.join(output_dir, outfile)
-    log_file = os.path.join(output_dir, os.path.basename(input_fastq).replace('.fastq.gz', '_filtlong.log').replace('.fastq', '_filtlong.log'))
+    # Strip a single trailing .fastq or .fastq.gz to get the sample stem.
+    # (Chained str.replace is unsafe here: '.fastq' is a substring of
+    # '.fastq.gz', so replacing both in sequence double-mangles gzipped
+    # inputs, e.g. 'x.fastq.gz' -> 'x_filtered_filtered.fastq.gz.gz'.)
+    basename = os.path.basename(input_fastq)
+    if basename.endswith('.fastq.gz'):
+        stem = basename[:-len('.fastq.gz')]
+    elif basename.endswith('.fastq'):
+        stem = basename[:-len('.fastq')]
+    else:
+        stem = basename
+    # filtlong output is always piped through gzip below, so it is always .gz.
+    outfile_path = os.path.join(output_dir, stem + '_filtered.fastq.gz')
+    log_file = os.path.join(output_dir, stem + '_filtlong.log')
 
     filtlong_cmd = [
         'filtlong',

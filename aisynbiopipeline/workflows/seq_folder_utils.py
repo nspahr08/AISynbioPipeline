@@ -350,27 +350,30 @@ class SeqSample:
     
     @property
     def breseq(self) -> Path:
-        """Get path to breseq folder for this sample (Illumina only)."""
-        if self.library.platform != 'Illumina':
-            return None
+        """Get path to breseq folder for this sample.
+
+        Available on both platforms: breseq handles short reads (Illumina)
+        and long reads (Nanopore, via its --nanopore/-x preset), so Nanopore
+        samples get a breseq slot too.
+        """
         breseq_path = self.library.path / 'breseq' / self.sample_name
         # breseq_path.mkdir(parents=True, exist_ok=True)
         return breseq_path
 
     @property
     def breseq_registry(self) -> Path:
-        """Get path to breseq registry for this sample (Illumina only)."""
-        if self.library.platform != 'Illumina':
-            return None
+        """Get path to breseq registry for this sample (both platforms)."""
         registry_path = self.library.path / 'breseq' / self.sample_name / '.breseq_params_registry.json'
         # breseq_path.mkdir(parents=True, exist_ok=True)
         return registry_path
-    
+
     @property
     def mapped(self) -> Path:
-        """Get path to mapped folder for this sample (Illumina only)."""
-        if self.library.platform != 'Illumina':
-            return None
+        """Get path to mapped folder for this sample.
+
+        Available on both platforms: short-read aligners (e.g. bowtie2) and
+        long-read aligners (e.g. minimap2 map-ont) both write here.
+        """
         mapped_path = self.library.path / 'mapped' / self.sample_name
         # mapped_path.mkdir(parents=True, exist_ok=True)
         return mapped_path
@@ -415,13 +418,12 @@ class SeqSample:
                     self.delete(subfolder_name)
                 except:
                     pass
-            # Delete breseq and mapped if they exist
-            if self.library.platform == 'Illumina':
-                if self.breseq and self.breseq.exists():
-                    shutil.rmtree(self.breseq)
-                if self.mapped and self.mapped.exists():
-                    shutil.rmtree(self.mapped)
-            return        
+            # Delete breseq and mapped if they exist (both platforms)
+            if self.breseq and self.breseq.exists():
+                shutil.rmtree(self.breseq)
+            if self.mapped and self.mapped.exists():
+                shutil.rmtree(self.mapped)
+            return
 
         if subfolder == 'received':
             # Delete fastq files in received folder
@@ -510,7 +512,11 @@ class SeqSample:
         # Copy over each of the subfolders and files in which the seqsample is represented.
         src_seqorder = self.library.seqorder
         
-        seqsample_paths = self.received + self.trimmed + self.filtered + [self.breseq] + [self.mapped]
+        # received/trimmed/filtered are lists (possibly empty per platform);
+        # breseq/mapped are single paths that may not exist yet. Drop any
+        # None entries so os.path.relpath never receives None.
+        seqsample_paths = self.received + self.trimmed + self.filtered + [self.breseq, self.mapped]
+        seqsample_paths = [p for p in seqsample_paths if p is not None]
         for src_path in seqsample_paths:
             relative_path = os.path.relpath(src_path, start=src_seqorder.path)
             if os.path.exists(src_path) and os.path.isdir(src_path):
