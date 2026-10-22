@@ -832,8 +832,24 @@ class Breseq:
         self.reference = self.params.reference
         self.reference_path = Path(get_ref_genomes_path()) / self.params.reference
 
-        # Compute output folder
-        sample_name = os.path.basename(self.read_paths[0]).replace("_illumina_R1_trimmed.fastq.gz", "")
+        # Compute output folder. Derive the sample name by stripping the fastq
+        # extension and any platform/read/stage suffix. Handles both Illumina
+        # (_illumina_R1[_trimmed]) and Nanopore (_nanopore[_filtered]) naming;
+        # the old code only stripped the Illumina trimmed suffix, which left the
+        # full filename (incl. extension) as the folder name for Nanopore reads.
+        read_name = os.path.basename(self.read_paths[0])
+        sample_name = read_name
+        for suffix in (
+            "_illumina_R1_trimmed.fastq.gz", "_illumina_R2_trimmed.fastq.gz",
+            "_illumina_R1.fastq.gz", "_illumina_R2.fastq.gz",
+            "_nanopore_filtered.fastq.gz", "_nanopore.fastq.gz",
+            "_R1_trimmed.fastq.gz", "_R2_trimmed.fastq.gz",
+            "_R1.fastq.gz", "_R2.fastq.gz",
+            ".fastq.gz", ".fastq",
+        ):
+            if read_name.endswith(suffix):
+                sample_name = read_name[:-len(suffix)]
+                break
         if not breseq_folder:
             breseq_folder = Path(self.read_paths[0]).parent.parent / 'breseq' / sample_name
         breseq_folder = Path(breseq_folder)

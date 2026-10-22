@@ -130,8 +130,17 @@ def create_manifest(folder: str, platform: str = 'illumina') -> pd.DataFrame:
         data = []
         files = glob.glob(os.path.join(folder, '*.fastq*'))
         for file in files:
-            sample_name = os.path.basename(file).split('.')[0].split('_')[0]
-            data.append({'sample_name': sample_name, 'fastq': file}) 
+            # Strip a single known suffix rather than splitting on '.'/'_', which
+            # truncates sample names that contain those characters
+            # (e.g. 'ANL.stock.ACN2821.colony3_nanopore.fastq.gz').
+            basename = os.path.basename(file)
+            sample_name = basename
+            for suffix in ('_nanopore_filtered.fastq.gz', '_nanopore.fastq.gz',
+                           '_filtered.fastq.gz', '.fastq.gz', '.fastq'):
+                if basename.endswith(suffix):
+                    sample_name = basename[:-len(suffix)]
+                    break
+            data.append({'sample_name': sample_name, 'fastq': file})
         manifest = pd.DataFrame(data)
 
         return manifest.sort_values('sample_name')

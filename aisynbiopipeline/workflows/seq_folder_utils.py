@@ -13,27 +13,54 @@ from typing import List, Optional, Union, Dict, Any
 import pandas as pd
 
 
-def get_seqorders_path() -> str:
+# Canonical processing-stage subfolders a Library/SeqSample can hold. Kept in one
+# place so the create/delete allow-lists stay consistent (both platforms).
+STAGE_SUBFOLDERS = (
+    'received',
+    'trimmed',
+    'filtered',
+    'breseq',
+    'mapped',
+    'barcode_extracted',
+    'amplicon_extracted',
+)
+
+
+def _file_belongs_to_sample(filename: str, sample_name: str) -> bool:
+    """Return True if a fastq/fastp filename belongs to exactly this sample.
+
+    Guards against prefix collisions (e.g. 'sample1' vs 'sample11'): the glob
+    patterns used for retrieval/rename are prefix matches, so the character
+    immediately after the sample name must be a separator ('_' or '.') rather
+    than more name characters.
+    """
+    if not filename.startswith(sample_name):
+        return False
+    rest = filename[len(sample_name):]
+    return rest[:1] in ('_', '.')
+
+
+def get_seqorders_path() -> Path:
     """
     Retrieve the path to the sequencing orders directory from config.json.
-        
+
     Returns:
         Path object pointing to the sequencing_orders directory
-        
+
     Raises:
         FileNotFoundError: If config.json doesn't exist
-        KeyError: If 'sequencing_orders_path' key is missing from config
+        KeyError: If the 'SEQ_ORDERS' key is missing from config
     """
     config_file = Path(__file__).parent / "config.json"
     if not config_file.exists():
-        raise FileNotFoundError(f"Config file not found: {config_path}")
-    
+        raise FileNotFoundError(f"Config file not found: {config_file}")
+
     with open(config_file, 'r') as f:
         config = json.load(f)
-    
+
     if 'SEQ_ORDERS' not in config:
-        raise KeyError("'sequencing_orders_path' key not found in config.json")
-    
+        raise KeyError("'SEQ_ORDERS' key not found in config.json")
+
     return Path(config['SEQ_ORDERS'])
 
 
@@ -184,7 +211,7 @@ class Library:
     
     def create_subfolder(self, subfolder: str):
         """Create subfolder."""
-        acceptable = ['received', 'trimmed', 'breseq', 'mapped', 'filtered', 'barcode_extracted', 'amplicon_extracted']
+        acceptable = list(STAGE_SUBFOLDERS)
         if subfolder not in acceptable:
             raise ValueError(
                 f"Subfolder name must be among this list: {acceptable}."
@@ -204,9 +231,11 @@ class Library:
         Delete library data.
         
         Args:
-            subfolder: Subfolder to delete ('all', 'received', 'trimmed', 'filtered', 'breseq', 'mapped', 'amplicon_extracted')
+            subfolder: Subfolder to delete ('all' or any of STAGE_SUBFOLDERS,
+                       e.g. 'received', 'trimmed', 'filtered', 'breseq', 'mapped',
+                       'barcode_extracted', 'amplicon_extracted')
         """
-        acceptable = ['all', 'received', 'trimmed', 'filtered', 'breseq', 'mapped', 'amplicon_extracted']
+        acceptable = ['all'] + list(STAGE_SUBFOLDERS)
         if subfolder not in acceptable:
             raise ValueError(
                 f"Subfolder name must be among this list: {acceptable}."
@@ -384,10 +413,13 @@ class SeqSample:
         if not folder_path.exists():
             return []
         
-        # Look for fastq files containing the sample name
+        # Look for fastq files containing the sample name. The glob is a prefix
+        # match, so filter on a separator boundary to avoid prefix collisions
+        # (e.g. 'sample1' must not pick up 'sample11_...').
         pattern = f"{self.sample_name}*.fastq*"
-        fastq_files = list(folder_path.glob(pattern))
-        
+        fastq_files = [p for p in folder_path.glob(pattern)
+                       if _file_belongs_to_sample(p.name, self.sample_name)]
+
         # Sort to ensure consistent ordering (R1 before R2 if paired-end)
         return sorted(fastq_files)
 
@@ -396,11 +428,13 @@ class SeqSample:
         folder_path = self.library.path / folder
         if not folder_path.exists():
             return []
-        
-        # Look for fastp files containing the sample name
+
+        # Look for fastp files containing the sample name (separator-bounded,
+        # same prefix-collision guard as _get_fastq_files).
         pattern = f"{self.sample_name}*_fastp*"
-        fastp_files = list(folder_path.glob(pattern))
-        
+        fastp_files = [p for p in folder_path.glob(pattern)
+                       if _file_belongs_to_sample(p.name, self.sample_name)]
+
         return fastp_files
     
     def delete(self, subfolder: str):
@@ -542,12 +576,15 @@ class SeqSample:
         if not folder_path.exists():
             return
         
-        # Find all fastq files with the old sample name
+        # Find all fastq files with the old sample name (separator-bounded, so
+        # renaming 'sample1' does not also rename 'sample11_...').
         pattern = f"{old_name}*.fastq*"
-        fastq_files = folder_path.glob(pattern)
-        
+        fastq_files = [p for p in folder_path.glob(pattern)
+                       if _file_belongs_to_sample(p.name, old_name)]
+
         for fastq_file in fastq_files:
-            new_file_name = fastq_file.name.replace(old_name, new_name)
+            # Replace only the leading sample-name prefix, not every occurrence.
+            new_file_name = new_name + fastq_file.name[len(old_name):]
             new_file_path = folder_path / new_file_name
             fastq_file.rename(new_file_path)
 
