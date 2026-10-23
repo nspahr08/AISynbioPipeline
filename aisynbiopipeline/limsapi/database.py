@@ -14,6 +14,24 @@ from typing import List, Dict, Any, Optional, Tuple
 from .config import load_config, get_db_path
 
 
+# Columns that are code-derived, additive annotations layered onto a table AFTER
+# its primary rows are written by the pipeline (e.g. remapped anchor coordinates,
+# curated gene names). They are deliberately excluded from ``row_hash`` so that
+# filling them in does not change a row's identity hash. Otherwise, because the
+# pipeline re-upserts the primary data (which omits these columns) on later runs
+# and dedups by full-row hash, an enriched row would fail the dedup check and be
+# re-inserted as a duplicate. See workflows.gene_name_curation / region_mapping.
+# Note: these tables are written only by this codebase (not Google-Sheet
+# worksheets), so excluding the columns here does not affect sheet sync.
+HASH_EXCLUDED_COLUMNS = frozenset({
+    'gene_name_curated',
+    'remap_version',
+})
+# Column-name prefixes excluded from row_hash (same rationale): the anchor
+# coordinate columns written by remap_mutations / remap_copy_numbers.
+HASH_EXCLUDED_PREFIXES: Tuple[str, ...] = ('ncbi_', 'neidle_')
+
+
 class DatabaseManager:
     """
     Manages the SQLite mirror database.
@@ -245,8 +263,14 @@ class DatabaseManager:
         Returns:
             SHA256 hash of the row data
         """
+        # Exclude code-derived additive columns so enriching a row (filling in
+        # remapped coords / curated names) does not change its identity hash.
+        keys = [
+            k for k in row_data
+            if k not in HASH_EXCLUDED_COLUMNS and not k.startswith(HASH_EXCLUDED_PREFIXES)
+        ]
         # Sort keys for consistent hashing
-        sorted_data = {k: row_data[k] for k in sorted(row_data.keys())}
+        sorted_data = {k: row_data[k] for k in sorted(keys)}
         # Convert to JSON string and hash
         data_str = json.dumps(sorted_data, sort_keys=True, default=str)
         return hashlib.sha256(data_str.encode()).hexdigest()

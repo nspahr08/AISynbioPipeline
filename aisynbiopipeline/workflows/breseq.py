@@ -10,6 +10,7 @@ import os
 import re
 import json
 import hashlib
+import logging
 import subprocess
 import shlex
 import tempfile
@@ -2628,16 +2629,44 @@ class Breseq:
 
         self.upload_registry()
 
+        # Additively enrich with anchor coordinate columns (NCBI / Neidle). Best
+        # effort: a failure or a not-yet-built map leaves the primary upload intact
+        # (anchors backfill via pipeline/remap_mutations.py). The columns are
+        # hash-excluded, so dedup/re-upload behaviour is unchanged.
+        mutations, anchor_cols = self._maybe_remap_for_upload(mutations, 'mutations')
+
         rows = mutations.to_dict('records')
 
         config = load_config()
         db_manager = DatabaseManager(config)
         db_manager.connect()
         try:
-            db_manager.sync_schema('Mutations', MUTATIONS_SCHEMA)
+            schema = dict(MUTATIONS_SCHEMA)
+            schema.update({c: 'TEXT' for c in anchor_cols})
+            db_manager.sync_schema('Mutations', schema)
             return db_manager.upsert_rows('Mutations', rows)
         finally:
             db_manager.disconnect()
+
+    def _maybe_remap_for_upload(self, df, kind: str):
+        """Return (df_with_anchor_columns, anchor_column_names), or (df, []).
+
+        Config-gated (workflows/config.json ``AUTO_REMAP``, default on) and fully
+        best-effort: any error is logged and the original df is uploaded unchanged.
+        ``kind`` is 'mutations' or 'copy_numbers'.
+        """
+        try:
+            from aisynbiopipeline.workflows.reference_utils import load_workflow_config
+            if not load_workflow_config().get('AUTO_REMAP', True):
+                return df, []
+            from aisynbiopipeline.workflows import region_mapping
+            fn = (region_mapping.remap_mutations_for_upload if kind == 'mutations'
+                  else region_mapping.remap_copy_numbers_for_upload)
+            return fn(df, self.reference)
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                'auto-remap of %s failed (%s); uploading without anchor columns', kind, exc)
+            return df, []
 
     def delete_mutations(self, soft: bool = True) -> int:
         """Delete this run's mutations from the LIMS 'Mutations' table.
@@ -2802,13 +2831,17 @@ class Breseq:
 
         self.upload_registry()
 
+        copy_numbers, anchor_cols = self._maybe_remap_for_upload(copy_numbers, 'copy_numbers')
+
         rows = copy_numbers.to_dict('records')
 
         config = load_config()
         db_manager = DatabaseManager(config)
         db_manager.connect()
         try:
-            db_manager.sync_schema('Copy_numbers', COPY_NUMBER_SCHEMA)
+            schema = dict(COPY_NUMBER_SCHEMA)
+            schema.update({c: 'TEXT' for c in anchor_cols})
+            db_manager.sync_schema('Copy_numbers', schema)
             return db_manager.upsert_rows('Copy_numbers', rows)
         finally:
             db_manager.disconnect()

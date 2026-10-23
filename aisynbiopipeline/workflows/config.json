@@ -1,4 +1,8 @@
 {
     "REF_GENOMES": "/storage/synbio/ai_synbio_data/reference_data/genomes",
-    "SEQ_ORDERS": "/storage/synbio/ai_synbio_data/experimental_data/sequencing_orders/"
+    "SEQ_ORDERS": "/storage/synbio/ai_synbio_data/experimental_data/sequencing_orders/",
+    "MAPS_DIR": "/storage/synbio/ai_synbio_data/reference_data/coordinate_maps",
+    "NCBI_ANCHOR": "NC_005966.gbk",
+    "NEIDLE_ANCHOR": "ADP1_Neidle_CDM.gbk",
+    "AUTO_REMAP": true
 }

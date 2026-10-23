@@ -26,6 +26,14 @@ from .breseq import (
     Breseq
 )
 
+from .spreadsheet_ingest import (
+    ColumnSpec,
+    SpreadsheetSpec,
+    IngestResult,
+    ingest,
+    SPECS
+)
+
 __all__ = [
     'SeqOrder',
     'Library',
@@ -38,7 +46,12 @@ __all__ = [
     'run_nanocomp',
     'run_multiqc',
     'Breseq_params',
-    'Breseq'
+    'Breseq',
+    'ColumnSpec',
+    'SpreadsheetSpec',
+    'IngestResult',
+    'ingest',
+    'SPECS'
 ]
 
 __version__ = '0.1.0'

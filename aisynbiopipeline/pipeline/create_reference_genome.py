@@ -117,6 +117,27 @@ def main() -> None:
     except Exception as exc:
         logger.error('Failed to upload new reference to Google Drive: %s', exc)
 
+    # Pre-build coordinate maps for this new base genome onto both anchors, so
+    # later mutation/copy-number uploads auto-remap against a cached map rather
+    # than racing to build one. Best-effort: a failure here doesn't fail the
+    # genome creation (maps can be built later via build_coordinate_maps.py).
+    try:
+        from aisynbiopipeline.workflows.reference_utils import get_anchor_paths, get_maps_dir
+        from aisynbiopipeline.workflows.region_mapping import build_coordinate_map, coordinate_map_dir
+        maps_dir = get_maps_dir()
+        for anchor_key, anchor_path in get_anchor_paths().items():
+            if new_ref_name == Path(anchor_path).name:
+                continue  # the new genome IS this anchor; identity, no map needed
+            out_dir = coordinate_map_dir(maps_dir, new_ref_name, anchor_key, 'v1')
+            if (out_dir / 'blocks.csv').exists():
+                continue
+            cmap = build_coordinate_map(applied_path, anchor_path, anchor_key, 'v1')
+            cmap.save(out_dir)
+            logger.info('Built coordinate map %s -> %s (%d blocks)',
+                        new_ref_name, anchor_key, len(cmap.blocks))
+    except Exception as exc:
+        logger.error('Failed to build coordinate maps for new reference: %s', exc)
+
     logger.info('Successfully created new reference genome')
     logger.info('Input .gd: %s', gd_path)
     logger.info('Old reference .gbk: %s', reference_path)

@@ -10,14 +10,35 @@ def list_reference_genomes() -> list:
     return os.listdir(get_ref_genomes_path())
 
 
+def load_workflow_config() -> dict:
+    """Load workflows/config.json as a dict."""
+    config_path = Path(__file__).parent / "config.json"
+    with open(config_path, 'r') as f:
+        return json.load(f)
+
+
 def get_ref_genomes_path() -> str:
     """Get REF_GENOMES path from config.json file."""
-    config_path = Path(__file__).parent / "config.json"
-    # Load configuration
-    with open(config_path, 'r') as f:
-        config = json.load(f)
-        ref_genomes_path = config['REF_GENOMES']
-    return ref_genomes_path
+    return load_workflow_config()['REF_GENOMES']
+
+
+def get_maps_dir() -> str:
+    """Get the coordinate-maps directory (MAPS_DIR) from config.json."""
+    return load_workflow_config()['MAPS_DIR']
+
+
+def get_anchor_paths() -> dict:
+    """Return {'ncbi': path, 'neidle': path} for the two anchor genomes.
+
+    Anchor filenames come from config (NCBI_ANCHOR / NEIDLE_ANCHOR) and are
+    resolved against REF_GENOMES.
+    """
+    config = load_workflow_config()
+    ref_dir = Path(config['REF_GENOMES'])
+    return {
+        'ncbi': str(ref_dir / config['NCBI_ANCHOR']),
+        'neidle': str(ref_dir / config['NEIDLE_ANCHOR']),
+    }
 
 
 def genomic_region_from_features(genbank_file, feature1, feature2):
