@@ -2749,39 +2749,38 @@ class Breseq:
         Args:
             region_names: Maps each region string (e.g. "NC_005966:1-1000", the
                 same format breseq_summary_utils.get_region_parameter() returns)
-                to a human-readable region name (e.g. "dgoA-Star"). Every region
-                this run has coverage data for (every key in
-                self.region_average_cov) must have a matching entry here - the
-                match is made by sanitizing each region_names key the same way
-                self.region_average_cov's keys are sanitized (':' and '-' -> '_').
+                to a human-readable region name (e.g. "dgoA-Star"). Only the
+                regions named here are uploaded; any other coverage data this run
+                happens to have on disk (stale BAM2COV .tab files) is ignored.
+                Every region named here must already have coverage data computed
+                for it (i.e. its key, sanitized with ':' and '-' -> '_', must be
+                present in self.region_average_cov) - run
+                get_region_average_coverage() for a region first if it does not.
 
         Returns:
-            pandas.DataFrame with one row per region in self.region_average_cov,
-            columns ordered per COPY_NUMBER_REQUIRED_COLUMNS. Empty if this run
-            has no region coverage data at all.
+            pandas.DataFrame with one row per region in region_names, columns
+            ordered per COPY_NUMBER_REQUIRED_COLUMNS. Empty if region_names is
+            empty.
 
         Raises:
-            ValueError: If a region in self.region_average_cov has no matching
-                entry in region_names.
+            ValueError: If a region in region_names has no coverage data on this
+                run (no matching entry in self.region_average_cov).
         """
         import pandas as pd
-
-        sanitized_lookup = {}
-        for region_string, region_name in region_names.items():
-            sanitized_key = region_string.replace(':', '_').replace('-', '_')
-            sanitized_lookup[sanitized_key] = (region_string, region_name)
 
         refgenome_avg_cov = self.avg_coverage
 
         rows = []
-        for sanitized_key, region_avg_cov in self.region_average_cov.items():
-            if sanitized_key not in sanitized_lookup:
+        for region_string, region_name in region_names.items():
+            sanitized_key = region_string.replace(':', '_').replace('-', '_')
+            if sanitized_key not in self.region_average_cov:
                 raise ValueError(
-                    f"Region '{sanitized_key}' has coverage data on this Breseq "
-                    f"run but no matching entry in region_names. Provide a name "
-                    f"for every region this run has coverage data for."
+                    f"Region '{region_string}' (named '{region_name}') has no "
+                    f"coverage data on this Breseq run. Run "
+                    f"get_region_average_coverage('{region_string}') for it "
+                    f"before uploading copy numbers."
                 )
-            region_string, region_name = sanitized_lookup[sanitized_key]
+            region_avg_cov = self.region_average_cov[sanitized_key]
             genome, start, stop = self._parse_region(region_string)
 
             if region_avg_cov is not None and refgenome_avg_cov:
@@ -2818,9 +2817,8 @@ class Breseq:
             region_names: See format_copy_numbers.
 
         Returns:
-            Tuple of (rows_inserted, rows_updated). (0, 0) if this run has no
-            region coverage data - nothing is uploaded, and the registry is
-            left untouched too.
+            Tuple of (rows_inserted, rows_updated). (0, 0) if region_names is
+            empty - nothing is uploaded, and the registry is left untouched too.
         """
         from aisynbiopipeline.limsapi.config import load_config
         from aisynbiopipeline.limsapi.database import DatabaseManager
