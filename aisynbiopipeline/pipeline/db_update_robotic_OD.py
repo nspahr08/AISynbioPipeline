@@ -150,32 +150,38 @@ def main():
         db_manager.disconnect()
         raise
 
-    # Filter to required columns, ignoring others
-    required_columns = [
-        'filename', 'experiment', 'file_ID', 'timestamp', 'series',
-       'plate_index', 'transfer', 'reading', 'row', 'column', 'od', 'well',
-       'measurement_type', 'culture_container', 'plate_type', 'start_date',
-       'file_basename', 'bmg_filename', 'datetime', 'sample_name',
-       'Type', 'Condition', 'strain', 'Transforming_DNA',
-       'Protocol', 'Parent_sample', 'Replicate_samples',
-       'Microtiter_plate_name', 'Microtiter_plate_well', 'background', 'resource_id', 'Plate_name',
-       'trans_DNA_concentration', 'trans_DNA+conc', 'Strain_name',
-        'Plotting_group_number', 'Plotting_group_name',
-       'Blank', 'timepoint', 'inoculation_timestamp'
-    ]
+    # The CSV produced by the OD processing notebook uses 'Name' as the
+    # sample identity column; the DB schema calls it 'sample_name'. Rename so
+    # the rest of the pipeline sees a single canonical column.
+    if 'sample_name' not in df.columns and 'Name' in df.columns:
+        df = df.rename(columns={'Name': 'sample_name'})
 
-    missing_columns = [col for col in required_columns if col not in df.columns]
-    if missing_columns:
+    # 'sample_name' is the only truly required column. Everything else is
+    # stored opportunistically: any known schema column present in the CSV is
+    # included in the upsert; absent ones are simply left NULL in the table.
+    if 'sample_name' not in df.columns:
         logger.error(
-            'CSV file missing required columns: %s',
-            missing_columns,
+            "CSV file missing required column 'sample_name' "
+            "(or its 'Name' equivalent)"
         )
         db_manager.disconnect()
         raise ValueError(
-            f'CSV file missing required columns: {missing_columns}'
+            "CSV file missing required column 'sample_name' "
+            "(or its 'Name' equivalent)"
         )
 
-    df_filtered = df[required_columns].copy()
+    # Keep only columns that are both known to the schema and present in the
+    # CSV, preserving the schema's declared order.
+    columns_to_store = [col for col in schema if col in df.columns]
+    ignored = [col for col in df.columns if col not in schema]
+    if ignored:
+        logger.info(
+            'Ignoring %d CSV column(s) not in schema: %s',
+            len(ignored),
+            ignored,
+        )
+
+    df_filtered = df[columns_to_store].copy()
 
     # Convert to list of dicts for upsert
     rows = df_filtered.to_dict('records')
