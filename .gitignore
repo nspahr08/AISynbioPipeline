@@ -72,3 +72,6 @@ credentials_oauth.json
 
 # Agent I/O
 agent-io/
+
+# Notebooks and scratch analysis files
+notebooks/
