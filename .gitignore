@@ -75,3 +75,6 @@ agent-io/
 
 # Notebooks and scratch analysis files
 notebooks/
+
+# Per-user Claude Code settings
+.claude/settings.local.json
