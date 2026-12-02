@@ -798,6 +798,39 @@ BRESEQ_REGISTRY_SCHEMA: Dict[str, str] = {
 BRESEQ_REGISTRY_REQUIRED_COLUMNS = list(BRESEQ_REGISTRY_SCHEMA)
 
 
+def format_registry_row(registry_id: str, params_dict: Dict[str, Any]) -> Dict[str, Any]:
+    """Build one 'Breseq_registry' row from an ID and its params dict.
+
+    ``params_dict`` is an entry of a ``.breseq_params_registry.json`` file
+    (or ``Breseq_params._get_all_params_dict()``). List values are
+    JSON-encoded (SQLite can't store lists), 'REQUIRED_PARAMS' and any key
+    not in BRESEQ_REGISTRY_SCHEMA are dropped, missing columns are None, and
+    'polymorphism_frequency_cutoff' defaults to 0.05 when unset (the prior
+    manual-upload convention).
+
+    Two legacy on-disk spellings are normalized so every row looks the same:
+    'reference' given as a full path is reduced to the .gbk filename (what
+    the remap / coordinate-map scripts look up), and string values in
+    BOOLEAN columns (e.g. polymorphism_prediction='pop', from runs that did
+    pass -p) become True/False.
+    """
+    row = {col: None for col in BRESEQ_REGISTRY_REQUIRED_COLUMNS}
+    for key, value in params_dict.items():
+        if key not in row or key == 'ID':
+            continue
+        if isinstance(value, list):
+            value = json.dumps(value)
+        elif isinstance(value, str) and BRESEQ_REGISTRY_SCHEMA[key] == 'BOOLEAN':
+            value = value.strip().lower() not in ('', '0', 'false', 'no', 'consensus')
+        row[key] = value
+    if isinstance(row['reference'], str):
+        row['reference'] = os.path.basename(row['reference'])
+    row['ID'] = registry_id
+    if row['polymorphism_frequency_cutoff'] is None:
+        row['polymorphism_frequency_cutoff'] = 0.05
+    return row
+
+
 class Breseq:
     """Manages breseq execution for a sample.
     
@@ -2937,49 +2970,48 @@ class Breseq:
             dir()-based enumeration, not a real breseq parameter - is
             excluded. 'polymorphism_frequency_cutoff' defaults to 0.05 when
             unset, matching the prior manual-upload convention.
+
+        The parameters come from this run's entry in the on-disk
+        ``.breseq_params_registry.json`` (written at run time, and the source
+        the ID hash was computed from). Only if that entry is missing does it
+        fall back to ``self.params``. For runs loaded with ``from_existing``,
+        ``self.params`` is rebuilt from log.txt + summary.json, and
+        summary.json carries per-run junk values for unset options (e.g.
+        consensus_reject_*_homopolymer_length), so it differs from sample to
+        sample even under the same ID.
         """
         import pandas as pd
 
-        params_dict = self.params._get_all_params_dict()
-        params_dict.pop('REQUIRED_PARAMS', None)
+        registry_id = os.path.basename(str(self.output_folder))
+        params_dict = self._load_registry().get(registry_id)
+        if params_dict is None:
+            params_dict = self.params._get_all_params_dict()
 
-        row = {'ID': os.path.basename(str(self.output_folder))}
-        for key, value in params_dict.items():
-            if isinstance(value, list):
-                value = json.dumps(value)
-            row[key] = value
-
-        if row.get('polymorphism_frequency_cutoff') is None:
-            row['polymorphism_frequency_cutoff'] = 0.05
-
-        for col in BRESEQ_REGISTRY_REQUIRED_COLUMNS:
-            if col not in row:
-                row[col] = None
-
+        row = format_registry_row(registry_id, params_dict)
         return pd.DataFrame([row], columns=BRESEQ_REGISTRY_REQUIRED_COLUMNS)
 
     def upload_registry(self) -> tuple:
-        """Format this run's parameters and upsert them into the LIMS 'Breseq_registry' table.
+        """Insert this run's parameter set into the LIMS 'Breseq_registry' table if absent.
+
+        The table is code-owned and keyed by 'ID' (a hash of the params), so
+        a live row with this ID already means the same parameter set is
+        registered - e.g. from another sample run with identical
+        Breseq_params - and nothing is written.
 
         Returns:
-            Tuple of (rows_inserted, rows_updated). Re-uploading an
-            already-registered parameter set (same 'ID', e.g. from a
-            different sample run with identical Breseq_params) is a safe
-            no-op: DatabaseManager.upsert_rows dedupes by row content hash,
-            so an identical row is skipped rather than duplicated.
+            Tuple of (rows_inserted, rows_skipped) - (1, 0) or (0, 1).
         """
         from aisynbiopipeline.limsapi.config import load_config
         from aisynbiopipeline.limsapi.database import DatabaseManager
 
-        registry_row = self.format_registry()
-        rows = registry_row.to_dict('records')
+        rows = self.format_registry().to_dict('records')
 
         config = load_config()
         db_manager = DatabaseManager(config)
         db_manager.connect()
         try:
             db_manager.sync_schema('Breseq_registry', BRESEQ_REGISTRY_SCHEMA)
-            return db_manager.upsert_rows('Breseq_registry', rows)
+            return db_manager.insert_rows_if_key_absent('Breseq_registry', 'ID', rows)
         finally:
             db_manager.disconnect()
 

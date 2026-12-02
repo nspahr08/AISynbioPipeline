@@ -323,24 +323,7 @@ class DatabaseManager:
                     # (deduplication)
                     continue
 
-                # Build column lists
-                columns = list(sanitized_row.keys())
-                values = [sanitized_row[col] for col in columns]
-
-                # Add backend columns
-                columns.extend(['deleted', 'last_synced', 'row_hash'])
-                values.extend([0, now, row_hash])
-
-                # Build placeholders
-                placeholders = ','.join(['?'] * len(values))
-                columns_str = ','.join([f'"{col}"' for col in columns])
-
-                # Insert new row
-                insert_sql = (
-                    f'INSERT INTO "{table_name}" ({columns_str}) '
-                    f'VALUES ({placeholders})'
-                )
-                conn.execute(insert_sql, values)
+                self._insert_row(conn, table_name, sanitized_row, row_hash, now)
                 inserted += 1
 
             conn.commit()
@@ -352,6 +335,64 @@ class DatabaseManager:
                 f"Failed to upsert rows in table '{table_name}': {e}"
             )
             raise Exception(error_msg)
+
+    @staticmethod
+    def _insert_row(conn, table_name: str, sanitized_row: Dict[str, Any],
+                    row_hash: str, now: str) -> None:
+        """INSERT one row plus the backend columns (deleted=0, last_synced, row_hash)."""
+        columns = list(sanitized_row.keys()) + ['deleted', 'last_synced', 'row_hash']
+        values = [sanitized_row[col] for col in sanitized_row] + [0, now, row_hash]
+        placeholders = ','.join(['?'] * len(values))
+        columns_str = ','.join([f'"{col}"' for col in columns])
+        conn.execute(
+            f'INSERT INTO "{table_name}" ({columns_str}) VALUES ({placeholders})',
+            values,
+        )
+
+    def insert_rows_if_key_absent(
+        self, table_name: str, key_column: str, rows: List[Dict[str, Any]]
+    ) -> Tuple[int, int]:
+        """Insert rows whose ``key_column`` value is not already present (non-deleted).
+
+        For code-owned tables keyed by an identifier rather than by content -
+        e.g. 'Breseq_registry', where 'ID' is itself a hash of the breseq
+        parameters, so the same ID always means the same parameter set. Unlike
+        ``upsert_rows`` (which dedupes by full-row hash), a row is skipped as
+        soon as a live row with the same key exists, even if some column
+        differs. Soft-deleted rows don't count as present.
+
+        Returns:
+            Tuple of (rows_inserted, rows_skipped)
+        """
+        if not rows:
+            return (0, 0)
+
+        conn = self.get_connection()
+        key_col = key_column.replace(' ', '_').replace('-', '_')
+        inserted = 0
+        skipped = 0
+        try:
+            for row_data in rows:
+                sanitized_row = {
+                    k.replace(' ', '_').replace('-', '_'): v for k, v in row_data.items()
+                }
+                existing = conn.execute(
+                    f'SELECT 1 FROM "{table_name}" WHERE "{key_col}"=? AND deleted=0',
+                    (sanitized_row[key_col],),
+                ).fetchone()
+                if existing:
+                    skipped += 1
+                    continue
+                self._insert_row(
+                    conn, table_name, sanitized_row,
+                    self.calculate_row_hash(sanitized_row), datetime.now().isoformat(),
+                )
+                inserted += 1
+            conn.commit()
+            return (inserted, skipped)
+        except Exception as e:
+            conn.rollback()
+            raise Exception(f"Failed to insert rows in table '{table_name}': {e}")
 
     def mark_deleted_rows(self, table_name: str, current_hashes: List[str]) -> int:
         """
