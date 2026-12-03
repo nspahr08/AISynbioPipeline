@@ -19,10 +19,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WRAPPER="$SCRIPT_DIR/pipeline_cron.sh"
 
 # --- Schedule (standard cron: minute hour day-of-month month day-of-week) ----
-# CRON_GLOBUS="0,10,20,30,40,50 * * * *"       # Globus transfer at 0,10,20,30,40,50 min of every hour (for testing)
-# CRON_PROCESS_OD="5,15,25,35,45,55 * * * *"  # robotic OD processing at 5,15,25,35,45,55 min of every hour (for testing)
-CRON_GLOBUS="0 */2 * * *"       # Globus transfer at :00 of every even hour
-CRON_PROCESS_OD="30 */2 * * *"  # robotic OD processing at :30 of every even hour
+CRON_GLOBUS="0,10,20,30,40,50 * * * *"       # Globus transfer at 0,10,20,30,40,50 min of every hour (for testing)
+CRON_PROCESS_OD="5,15,25,35,45,55 * * * *"  # robotic OD processing at 5,15,25,35,45,55 min of every hour (for testing)
+# CRON_GLOBUS="0 */2 * * *"       # Globus transfer at :00 of every even hour
+# CRON_PROCESS_OD="30 */2 * * *"  # robotic OD processing at :30 of every even hour
 # -----------------------------------------------------------------------------
 
 # === JOB ARGUMENTS (EDIT THESE) ==============================================
@@ -30,31 +30,31 @@ CRON_PROCESS_OD="30 */2 * * *"  # robotic OD processing at :30 of every even hou
 GLOBUS_SOURCE_ENDPOINT="eb4f2a1e-b136-11f1-a32a-0ee7ef9370d9"  # source collection UUID
 GLOBUS_DEST_ENDPOINT="local"                                    # 'local' = this host's GCP endpoint
 GLOBUS_SOURCE_PATH="/"                                  # e.g. /path/on/source/
-GLOBUS_DEST_PATH="/scratch1/fliu/hub_scratch/synbio/ai_synbio_data/experimental_data/downloads/TFMN6"                                    # under /scratch1/fliu/hub_scratch/synbio/
+GLOBUS_DEST_PATH="/scratch1/fliu/hub_scratch/synbio/ai_synbio_data/experimental_data/downloads/TFMN8"                                    # under /scratch1/fliu/hub_scratch/synbio/
 GLOBUS_EXTRA_FLAGS="--poll-interval 300"                        # e.g. --poll-interval 300, --no-wait
 # Optional: transfer only the robotic OD files for one run (the leading
 # "experiment" field of the filename). The source is listed client-side and each
 # matching file is sent individually; files for other runs / other filename
 # patterns are skipped. Leave empty to transfer the whole source directory.
-GLOBUS_RUN="TFMN6"
+GLOBUS_RUN="TFMN8"
 
 # Globus Native App Client ID (needed by globus_transfer.py). Captured from the
 # environment at install time; export it before running this script.
 GLOBUS_CLIENT_ID="${GLOBUS_CLIENT_ID:-52c5931a-75b5-480c-8c0c-1c28a69817e4}"
 
 # Robotic OD processing: data_dir plate_layout output_dir gdrive_folder_id
-OD_DATA_DIR="/scratch1/fliu/hub_scratch/synbio/ai_synbio_data/experimental_data/downloads/TFMN6"          # directory with robotic OD .txt files
+OD_DATA_DIR="/scratch1/fliu/hub_scratch/synbio/ai_synbio_data/experimental_data/downloads/TFMN8"          # directory with robotic OD .txt files
 # OD_PLATE_LAYOUT="-"
-OD_PLATE_LAYOUT="/scratch1/fliu/hub_scratch/nspahr/tmp/TFMN7-plate-layout_LIMS.csv"      # path to plate_layout.csv
+OD_PLATE_LAYOUT="/scratch1/fliu/hub_scratch/nspahr/tmp/TFMN8-plate-layout_LIMS.csv"      # path to plate_layout.csv
 OD_OUTPUT_DIR="$OD_DATA_DIR/output"        # where processed CSV + plots are written
-OD_GDRIVE_FOLDER_ID="1v__u3t8ga1N0fvxfaPbji_z3PAcH98E5"  # Google Drive folder ID to upload results to
+OD_GDRIVE_FOLDER_ID="13s3sYZCmj3CkBjDZItWRjZzbUvH9nser"  # Google Drive folder ID to upload results to
 OD_EXTRA_FLAGS=""                # e.g. --first-reading-is-blank, --skip-inoculation
 # Optional: CSV of obsolete readings to drop from runs the robot restarted from
 # an earlier plate (columns: series, file_ID, plate_index, reading; blank
 # plate_index and/or reading act as a wildcard, e.g. both blank drops the whole
 # run phase). Leave empty to process everything.
-# OD_EXCLUSIONS=""
-OD_EXCLUSIONS="/scratch1/fliu/hub_scratch/nspahr/tmp/TFMN7_readings_to_exclude.csv"
+OD_EXCLUSIONS=""
+# OD_EXCLUSIONS="/scratch1/fliu/hub_scratch/nspahr/tmp/TFMN7_readings_to_exclude.csv"
 # =============================================================================
 
 # Assemble the optional --exclusions flag only when a path is configured, so the
